@@ -1,0 +1,358 @@
+# ============================================================================
+# TRABALHO PRÁTICO IV — ANÁLISE DE REGRESSÃO
+# Objectivo: investigar o efeito de um novo tratamento na perda de peso
+# Variável dependente: variação absoluta Δ = PRE - POST (kg)
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# 0. PACOTES
+# ----------------------------------------------------------------------------
+ install.packages(c("dplyr","tidyr","ggplot2","MASS","car","lmtest",
+                   "emmeans","broom","gridExtra","moments","gamlss"))
+
+
+library(dplyr);
+library(tidyr); 
+library(ggplot2)
+library(MASS)       # stepAIC
+library(car)        # vif, crPlots
+library(lmtest)     # bptest, dwtest
+library(emmeans)    # comparações múltiplas
+library(broom)      # tabelas
+library(gridExtra)  # painéis
+library(moments); 
+library(psych)
+
+# ============================================================================
+# 1. METODOLOGIA — DADOS E VARIÁVEL DEPENDENTE
+# ============================================================================
+
+# 1.1 Importação
+dados <- read.delim("C:/Users/User/OneDrive/Desktop/ananalise de dados/Trabalho AD/BasedeDados.txt", header = TRUE,
+                    sep = "\t", stringsAsFactors = FALSE)
+
+# 1.2 Limpeza de espaços
+dados <- dados %>%
+  mutate(across(c(TREAT, LIVINGSTATUS, SMOKESTATUS, GENDER, VISIT),
+                trimws))
+
+# 1.3 Factor + categorias de referência
+dados$TREAT <- factor(dados$TREAT,
+                      levels = c("CONTROL","PLACEBO","TREATMENT"))          # ref: CONTROL
+dados$GENDER <- factor(dados$GENDER,
+                       levels = c("FEMALE","MALE"))                         # ref: FEMALE
+dados$SMOKESTATUS <- factor(dados$SMOKESTATUS,
+                            levels = c("NON-SMOKER","SMOKER","QUIT-SMOKER"))# ref: NON-SMOKER
+dados$LIVINGSTATUS <- factor(dados$LIVINGSTATUS,
+                             levels = c("ALONE (SINGLE)","ALONE (DIVORCED)",
+                                        "ALONE (WIDOWER)","WITH FRIENDS",
+                                        "WITH PARTNER",
+                                        "WITH PARTNER AND CHILDREN"))           # ref: ALONE (SINGLE)
+
+# 1.4 Verificação estrutural
+str(dados)
+cat("NAs por coluna:\n"); print(colSums(is.na(dados)))
+cat("IDs únicos:", length(unique(dados$ID)), "\n")
+cat("VISIT:"); print(table(dados$VISIT))
+
+# 1.5 Reestruturação + Δ
+dados_wide <- dados %>%
+  pivot_wider(
+    id_cols     = c(ID, TREAT, AGE, LIVINGSTATUS, SMOKESTATUS, GENDER),
+    names_from  = VISIT,
+    values_from = WEIGHT
+  ) %>%
+  mutate(delta = PRE - POST)   # Δ > 0 → perda; Δ < 0 → ganho
+
+cat("\nDimensões:", dim(dados_wide), "\n")
+cat("Resumo de Δ (kg):\n"); print(summary(dados_wide$delta))
+
+# 1.6 Dummies
+cat("\nContrastes de TREAT:\n");        print(contrasts(dados_wide$TREAT))
+cat("\nContrastes de LIVINGSTATUS:\n"); print(contrasts(dados_wide$LIVINGSTATUS))
+cat("\nContrastes de SMOKESTATUS:\n");  print(contrasts(dados_wide$SMOKESTATUS))
+
+# ============================================================================
+# 2. RESULTADOS — ANÁLISE DESCRITIVA (com gráficos)
+# ============================================================================
+
+# 2.1 Descritivas globais
+desc_global <- dados_wide %>%
+  summarise(n = n(), media = mean(delta), mediana = median(delta),
+            dp = sd(delta), min = min(delta), max = max(delta),
+            assimetria = skewness(delta), curtose = kurtosis(delta))
+cat("\n--- Descritivas globais de Δ ---\n"); print(desc_global)
+
+# 2.2 Descritivas por grupo
+desc_grupo <- dados_wide %>%
+  group_by(TREAT) %>%
+  summarise(n = n(),
+            idade_media = round(mean(AGE), 1),
+            peso_pre_media = round(mean(PRE), 2),
+            media = round(mean(delta), 2),
+            mediana = round(median(delta), 2),
+            dp = round(sd(delta), 2),
+            min = round(min(delta), 2),
+            max = round(max(delta), 2),
+            .groups = "drop")
+cat("\n--- Descritivas por grupo ---\n"); print(desc_grupo)
+
+# 2.3 Tabelas de contingência
+cat("\n--- GENDER × TREAT ---\n");       print(table(dados_wide$TREAT, dados_wide$GENDER))
+cat("\n--- SMOKESTATUS × TREAT ---\n");  print(table(dados_wide$TREAT, dados_wide$SMOKESTATUS))
+cat("\n--- LIVINGSTATUS × TREAT ---\n"); print(table(dados_wide$TREAT, dados_wide$LIVINGSTATUS))
+
+# 2.4 Gráficos descritivos
+p_box <- ggplot(dados_wide, aes(TREAT, delta, fill = TREAT)) +
+  geom_boxplot(alpha = .7, outlier.colour = "red") +
+  geom_jitter(width = .15, alpha = .4, size = 1.5) +
+  labs(title = "Variação absoluta do peso por grupo",
+       x = "Grupo", y = expression(Delta~"(kg)")) +
+  theme_minimal() + theme(legend.position = "none"); print(p_box)
+
+p_hist <- ggplot(dados_wide, aes(delta)) +
+  geom_histogram(aes(y = ..density..), bins = 20,
+                 fill = "steelblue", colour = "white", alpha = .8) +
+  geom_density(colour = "red", size = 1) +
+  labs(title = "Distribuição de Δ", x = expression(Delta~"(kg)"), y = "Densidade") +
+  theme_minimal(); print(p_hist)
+
+p_facet <- ggplot(dados_wide, aes(delta, fill = TREAT)) +
+  geom_histogram(bins = 15, colour = "white", alpha = .8) +
+  facet_wrap(~ TREAT, scales = "free_y") +
+  labs(title = "Distribuição de Δ por grupo",
+       x = expression(Delta~"(kg)"), y = "Frequência") +
+  theme_minimal() + theme(legend.position = "none"); print(p_facet)
+
+p_age <- ggplot(dados_wide, aes(AGE, delta, colour = TREAT)) +
+  geom_point(alpha = .6) + geom_smooth(method = "lm", se = FALSE) +
+  labs(title = "Δ vs idade", x = "Idade (anos)", y = expression(Delta~"(kg)")) +
+  theme_minimal(); print(p_age)
+
+p_pre <- ggplot(dados_wide, aes(PRE, delta, colour = TREAT)) +
+  geom_point(alpha = .6) + geom_smooth(method = "lm", se = FALSE) +
+  labs(title = "Δ vs peso pré-intervenção",
+       x = "Peso PRE (kg)", y = expression(Delta~"(kg)")) +
+  theme_minimal(); print(p_pre)
+
+p_gender <- ggplot(dados_wide, aes(TREAT, fill = GENDER)) +
+  geom_bar(position = "dodge") +
+  labs(title = "Sexo por grupo", x = "Grupo", y = "Contagem") +
+  theme_minimal(); print(p_gender)
+
+p_smoke <- ggplot(dados_wide, aes(TREAT, fill = SMOKESTATUS)) +
+  geom_bar(position = "dodge") +
+  labs(title = "Hábitos tabágicos por grupo", x = "Grupo", y = "Contagem") +
+  theme_minimal(); print(p_smoke)
+
+
+# 2.5 Correlações entre numéricas  ← CORRIGIDO AQUI
+num_vars <- dados_wide[, c("delta", "AGE", "PRE")]   # base R: imune ao conflito MASS::select
+cat("\n--- Matriz de correlação ---\n"); print(round(cor(num_vars), 3))
+
+# ============================================================================
+# 3. RESULTADOS — MODELAÇÃO
+# ============================================================================
+
+m0 <- lm(delta ~ 1, data = dados_wide)
+
+m1 <- lm(delta ~ TREAT + AGE + PRE + GENDER + LIVINGSTATUS + SMOKESTATUS,
+         data = dados_wide)
+cat("\n--- Modelo com efeitos principais (m1) ---\n"); summary(m1)
+
+# Modelo COM TODAS as interacções de 2.ª ordem
+m2 <- lm(delta ~ (TREAT + AGE + PRE + GENDER + LIVINGSTATUS + SMOKESTATUS)^2,
+         data = dados_wide)
+cat("\nParâmetros em m2:", length(coef(m2)),
+    " | gl residuais:", df.residual(m2),
+    " | AIC:", round(AIC(m2), 2), "\n")
+
+if (df.residual(m2) < 30) {
+  cat("AVISO: gl residuais < 30 — modelo com muitas interacções.\n")
+}
+
+# ============================================================================
+# 4. RESULTADOS — SELECÇÃO AUTOMÁTICA (stepAIC)
+# ============================================================================
+
+set.seed(123)
+modelo_final <- stepAIC(m2, direction = "both", trace = TRUE)
+
+cat("\n--- MODELO FINAL PARCIMONIOSO ---\n"); summary(modelo_final)
+cat("AIC final:", round(AIC(modelo_final), 2),
+    "| BIC:", round(BIC(modelo_final), 2), "\n")
+
+cat("\n--- ANOVA do modelo final ---\n"); anova(modelo_final)
+cat("\n--- Comparação nulo → final ---\n"); anova(m0, modelo_final)
+
+tab_coef <- tidy(modelo_final, conf.int = TRUE, conf.level = .95) %>%
+  mutate(across(where(is.numeric), ~round(., 4)))
+cat("\n--- Coeficientes do modelo final ---\n"); print(tab_coef)
+
+R2      <- summary(modelo_final)$r.squared
+R2_adj  <- summary(modelo_final)$adj.r.squared
+RSE     <- summary(modelo_final)$sigma
+Fstat   <- summary(modelo_final)$fstatistic
+gl      <- Fstat[2:3]
+p_F     <- pf(Fstat[1], gl[1], gl[2], lower.tail = FALSE)
+cat(sprintf(
+  "\nR² = %.3f | R² ajustado = %.3f | RSE = %.3f kg | F(%d,%d) = %.2f | p = %.3g\n",
+  R2, R2_adj, RSE, gl[1], gl[2], Fstat[1], p_F))
+
+# Comparações múltiplas (Tukey)
+emm <- emmeans(modelo_final, ~ TREAT)
+cat("\n--- Médias marginais (EMM) por grupo ---\n"); print(emm)
+cat("\n--- Contrastes pairwise (Tukey) ---\n"); print(contrast(emm, "pairwise"))
+cat("\n--- IC 95% dos contrastes ---\n"); print(confint(contrast(emm, "pairwise")))
+
+# ============================================================================
+# 5. RESULTADOS — VERIFICAÇÃO DOS PRESSUPOSTOS
+# ============================================================================
+
+par(mfrow = c(2, 2)); plot(modelo_final); par(mfrow = c(1, 1))
+
+res <- residuals(modelo_final)
+
+# 5.2 Normalidade
+shapiro_res <- shapiro.test(res)
+cat("\n--- Shapiro-Wilk ---\n"); print(shapiro_res)
+
+qqnorm(res, main = "QQ-plot dos resíduos", pch = 19, col = "steelblue")
+qqline(res, col = "red", lwd = 2)
+
+df_res <- data.frame(res = res, ID = dados_wide$ID)
+p_res_hist <- ggplot(df_res, aes(res)) +
+  geom_histogram(aes(y = ..density..), bins = 20,
+                 fill = "steelblue", colour = "white", alpha = .8) +
+  stat_function(fun = dnorm,
+                args = list(mean = mean(res), sd = sd(res)),
+                colour = "red", size = 1) +
+  labs(title = "Resíduos vs Normal teórica", x = "Resíduo", y = "Densidade") +
+  theme_minimal(); print(p_res_hist)
+
+p_qq <- ggplot(df_res, aes(sample = res)) +
+  stat_qq(colour = "steelblue", size = 2) + stat_qq_line(colour = "red") +
+  labs(title = "QQ-plot dos resíduos", x = "Quantis teóricos",
+       y = "Quantis observados") +
+  theme_minimal(); print(p_qq)
+
+# 5.3 Homocedasticidade
+bptest_res <- bptest(modelo_final)
+cat("\n--- Breusch-Pagan ---\n"); print(bptest_res)
+
+df_diag <- data.frame(ajustados = fitted(modelo_final), res = res)
+p_homo <- ggplot(df_diag, aes(ajustados, res)) +
+  geom_point(alpha = .6, colour = "steelblue") +
+  geom_hline(yintercept = 0, linetype = "dashed", colour = "red") +
+  geom_smooth(method = "loess", se = FALSE, colour = "darkgreen") +
+  labs(title = "Resíduos vs valores ajustados",
+       x = "Ajustados", y = "Resíduos") + theme_minimal(); print(p_homo)
+
+p_homo2 <- ggplot(df_diag, aes(ajustados, sqrt(abs(res)))) +
+  geom_point(alpha = .6, colour = "steelblue") +
+  geom_smooth(method = "loess", se = FALSE, colour = "darkgreen") +
+  labs(title = "sqrt(|resíduos|) vs ajustados",
+       x = "Ajustados", y = "sqrt(|resíduo|)") + theme_minimal(); print(p_homo2)
+
+# 5.4 Independência
+dw_res <- dwtest(modelo_final)
+cat("\n--- Durbin-Watson ---\n"); print(dw_res)
+
+p_indep <- ggplot(df_res, aes(ID, res)) +
+  geom_point(alpha = .6, colour = "steelblue") +
+  geom_hline(yintercept = 0, linetype = "dashed", colour = "red") +
+  labs(title = "Resíduos por ID", x = "ID", y = "Resíduo") +
+  theme_minimal(); print(p_indep)
+
+# 5.5 Multicolinearidade
+if (length(coef(modelo_final)) > 2) {
+  cat("\n--- VIF ---\n"); print(round(vif(modelo_final), 3))
+} else {
+  cat("\nVIF não aplicável (modelo com um só preditor).\n")
+}
+
+# 5.6 Observações influentes
+cooks <- cooks.distance(modelo_final)
+limiar <- 4 / nrow(dados_wide)
+cat("\nLimiar Cook (4/n):", round(limiar, 4),
+    "| Obs. com D > limiar:", paste(which(cooks > limiar), collapse = ", "), "\n")
+
+plot(cooks, type = "h", main = "Distância de Cook",
+     ylab = "Cook's D", xlab = "Índice")
+abline(h = limiar, col = "red", lty = 2)
+
+p_lev <- ggplot(df_diag, aes(ajustados, rstandard(modelo_final))) +
+  geom_point(aes(size = cooks), alpha = .6, colour = "steelblue") +
+  geom_hline(yintercept = c(-2, 2), linetype = "dashed", colour = "red") +
+  labs(title = "Resíduos padronizados vs ajustados (tam = Cook's D)",
+       x = "Ajustados", y = "Resíduo padronizado") +
+  theme_minimal(); print(p_lev)
+
+# 5.7 Painel-resumo
+grid.arrange(p_qq, p_homo, p_res_hist, p_indep, ncol = 2,
+             top = "Verificação gráfica dos pressupostos")
+
+# 5.8 Tabela-síntese
+pressupostos <- data.frame(
+  Pressuposto = c("Normalidade (Shapiro-Wilk)",
+                  "Homocedasticidade (Breusch-Pagan)",
+                  "Independência (Durbin-Watson)"),
+  Estatistica = c(round(shapiro_res$statistic, 3),
+                  round(bptest_res$statistic, 3),
+                  round(dw_res$statistic, 3)),
+  p_valor = c(round(shapiro_res$p.value, 4),
+              round(bptest_res$p.value, 4), NA),
+  Conclusao = c(ifelse(shapiro_res$p.value > .05, "Não violado", "Violado"),
+                ifelse(bptest_res$p.value > .05, "Não violado", "Violado"),
+                ifelse(abs(dw_res$statistic - 2) < .5, "Não violado", "Verificar")))
+cat("\n--- Tabela de pressupostos ---\n"); print(pressupostos)
+
+# ============================================================================
+# 6. VALIDAÇÃO INTERNA (70/30)
+# ============================================================================
+set.seed(2024)
+n <- nrow(dados_wide); idx <- sample(1:n, round(.7 * n))
+m_treino <- lm(formula(modelo_final), data = dados_wide[idx, ])
+pred     <- predict(m_treino, newdata = dados_wide[-idx, ])
+obs      <- dados_wide$delta[-idx]
+
+RMSE <- sqrt(mean((obs - pred)^2)); MAE <- mean(abs(obs - pred))
+R2_t <- 1 - sum((obs - pred)^2) / sum((obs - mean(obs))^2)
+cat(sprintf("\nRMSE = %.3f | MAE = %.3f | R² teste = %.3f\n", RMSE, MAE, R2_t))
+
+p_pred <- ggplot(data.frame(obs, pred), aes(obs, pred)) +
+  geom_point(alpha = .7, colour = "steelblue") +
+  geom_abline(slope = 1, intercept = 0, colour = "red", linetype = "dashed") +
+  labs(title = "Observado vs Previsto (teste)",
+       x = expression(Delta~"observado (kg)"),
+       y = expression(Delta~"previsto (kg)")) + theme_minimal(); print(p_pred)
+
+# ============================================================================
+# 7. EXPORTAÇÃO
+# ============================================================================
+write.csv(desc_grupo,   "tabela_descritiva_grupo.csv", row.names = FALSE)
+write.csv(tab_coef,     "tabela_coeficientes.csv",     row.names = FALSE)
+write.csv(pressupostos, "tabela_pressupostos.csv",     row.names = FALSE)
+
+ggsave("fig_boxplot_delta.png",   p_box,      width = 6, height = 4, dpi = 300)
+ggsave("fig_hist_delta.png",      p_hist,     width = 6, height = 4, dpi = 300)
+ggsave("fig_hist_grupo.png",      p_facet,    width = 8, height = 4, dpi = 300)
+ggsave("fig_delta_idade.png",     p_age,      width = 6, height = 4, dpi = 300)
+ggsave("fig_delta_peso.png",      p_pre,      width = 6, height = 4, dpi = 300)
+ggsave("fig_qq_residuos.png",     p_qq,       width = 5, height = 5, dpi = 300)
+ggsave("fig_resid_ajust.png",     p_homo,     width = 6, height = 4, dpi = 300)
+ggsave("fig_cooks.png",           p_lev,      width = 6, height = 4, dpi = 300)
+ggsave("fig_obs_prev.png",        p_pred,     width = 6, height = 4, dpi = 300)
+
+# ============================================================================
+# 8. RESUMO FINAL
+# ============================================================================
+cat("\n================= RESUMO FINAL =================\n")
+cat("Modelo final:", deparse(formula(modelo_final)), "\n")
+cat(sprintf("R² = %.3f | R² adj = %.3f | RSE = %.3f kg | AIC = %.2f\n",
+            R2, R2_adj, RSE, AIC(modelo_final)))
+cat("Teste F global: p =", format.pval(p_F, digits = 3), "\n\n")
+cat("Coeficientes:\n");       print(tab_coef)
+cat("\nContrastes Tukey:\n"); print(contrast(emm, "pairwise"))
+cat("\nPressupostos:\n");     print(pressupostos)
+cat("================================================\n")
