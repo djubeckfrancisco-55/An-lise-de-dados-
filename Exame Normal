@@ -1,595 +1,359 @@
-## ======================================================================
-## Factores associados ao estado vacinal das crianças menores de um ano
-## IDS Moçambique 2022-23 -- Código R completo
-## Dados: dados_criancas_menores_1ano.csv (na pasta de trabalho)
-## Pacotes: survey, MASS, ggplot2
-## A selecção stepwise (secção 3)
-## ======================================================================
+#
+# ---------- 0. PACOTES ----------
+pkgs <- c("tidyverse","survey","MASS","car","emmeans","broom",
+"knitr","kableExtra")
+for (p in pkgs) if (!requireNamespace(p, quietly = TRUE)) install.packages(p)
+library(tidyverse); library(survey); library(MASS)
+library(car); library(emmeans); library(broom)
+library(knitr); library(kableExtra)
 
-
-## ======================================================================
-## 1. Preparação dos dados e plano amostral
-## ======================================================================
-invisible(Sys.setlocale("LC_CTYPE", "C.UTF-8"))
-library(survey)
-library(MASS)
 options(survey.lonely.psu = "adjust")
-dir.create("resultados", showWarnings = FALSE); dir.create("figuras", showWarnings = FALSE)
-
-d <- read.csv("dados_criancas_menores_1ano.csv")
-
-## --- Variável dependente --------------------------------------------------
-## Dose recebida: códigos 1, 2 ou 3. Códigos 0, 8 e omissos: não conta.
-doses <- c(BCG = "H2", DPT1 = "H3", DPT2 = "H5", DPT3 = "H7",
-           Polio1 = "H4", Polio2 = "H6", Polio3 = "H8", Sarampo = "H9")
-for (v in names(doses)) d[[v]] <- as.integer(d[[doses[v]]] %in% 1:3)
-d$ndoses   <- rowSums(d[, names(doses)])
-d$completa <- as.integer(d$ndoses == 8)
-d$estado   <- factor(d$completa, 0:1, c("Parcial", "Completa"))
-d$zero     <- as.integer(d$ndoses == 0)
-d$dpt3     <- d$DPT3
-## Verificação: a pentavalente repete a DPT
-stopifnot(identical(d$H3, d$H51), identical(d$H5, d$H52), identical(d$H7, d$H53))
-
-## Crianças vivas: B8 (idade actual) só é omissa para crianças falecidas,
-## para as quais o módulo de vacinação não é aplicado
-d$viva <- !is.na(d$B8)
-
-## --- Variáveis independentes ----------------------------------------------
-f <- function(x, labs) factor(x, levels = seq_along(labs), labels = labs)
-
-d$idade_c <- cut(d$B19, c(-1, 5, 8, 11), c("0-5", "6-8", "9-11"))
-d$sexo    <- factor(d$B4, 1:2, c("Masculino", "Feminino"))
-d$residencia <- factor(d$V025, 1:2, c("Urbana", "Rural"))
-d$provincia  <- factor(d$V024, 1:11, c("Niassa", "Cabo Delgado", "Nampula", "Zambézia",
-  "Tete", "Manica", "Sofala", "Inhambane", "Gaza", "Maputo Província", "Maputo Cidade"))
-d$regiao <- factor(ifelse(d$V024 <= 3, "Norte", ifelse(d$V024 <= 7, "Centro", "Sul")),
-                   c("Norte", "Centro", "Sul"))
-
-## Consultas pré-natais (98 = não sabe -> omisso)
-m14 <- ifelse(d$M14 %in% 98, NA, d$M14)
-d$cpn <- cut(m14, c(-1, 0, 3, Inf), c("Nenhuma", "1-3", "4 ou mais"))
-## Consulta pós-natal (8 = não sabe -> omisso)
-d$cpos <- factor(ifelse(d$M70 %in% 0:1, d$M70, NA), 0:1, c("Não", "Sim"))
-## Local do parto: unidade sanitária (sector público 21-26 e privado 31-36)
-d$parto <- factor(ifelse(d$M15 >= 21 & d$M15 <= 36, "Unidade sanitária", "Casa/outro"),
-                  c("Casa/outro", "Unidade sanitária"))
-## Religião: 1 católica; 2 islâmica; 3 zione; 4 evangélica/pentecostal;
-## 5 anglicana; 6 sem religião; 96 outra
-d$religiao <- factor(ifelse(d$V130 == 1, "Católica",
-                     ifelse(d$V130 == 2, "Islâmica",
-                     ifelse(d$V130 %in% 4:5, "Protestante", "Outra"))),
-                     c("Católica", "Protestante", "Islâmica", "Outra"))
-d$criancas5 <- cut(d$V137, c(-1, 1, 2, Inf), c("0-1", "2", "3 ou mais"))
-d$escol_mae <- factor(pmin(d$V106, 2), 0:2, c("Nenhuma", "Primária", "Secundária ou mais"))
-d$idade_mae <- factor(ifelse(d$V013 >= 5, 5, d$V013), 1:5,
-                      c("15-19", "20-24", "25-29", "30-34", "35-49"))
-d$estado_civil <- factor(ifelse(d$V501 == 0, "Nunca em união",
-                         ifelse(d$V501 %in% 1:2, "Em união", "Viúva/divorciada/separada")),
-                         c("Em união", "Nunca em união", "Viúva/divorciada/separada"))
-d$riqueza <- f(d$V190, c("Muito pobre", "Pobre", "Médio", "Rico", "Muito rico"))
-## Parceiro (só definido para mulheres em união). 95 = idade não determinada
-v730 <- ifelse(d$V730 %in% c(95, 98, 99), NA, d$V730)
-d$idade_par <- cut(v730, c(14, 19, 24, 29, 34, 49, Inf),
-                   c("15-19", "20-24", "25-29", "30-34", "35-49", "50 ou mais"))
-d$escol_par <- factor(ifelse(d$V701 %in% 0:3, pmin(d$V701, 2), NA), 0:2,
-                      c("Nenhuma", "Primária", "Secundária ou mais"))
-d$ocup_par <- factor(ifelse(d$V705 %in% c(98, 99), NA, as.integer(d$V705 > 0)), 0:1,
-                     c("Sem ocupação", "Com ocupação"))
-d$ocup_mae <- factor(as.integer(d$V717 > 0), 0:1, c("Sem ocupação", "Com ocupação"))
-## Exposição aos media: lê jornais OU ouve rádio OU vê televisão
-d$media <- factor(as.integer(d$V157 > 0 | d$V158 > 0 | d$V159 > 0), 0:1, c("Não", "Sim"))
-d$peso <- d$V005 / 1e6
-
-## --- Plano amostral: definido na base completa; subpopulação depois -------
-des_total <- svydesign(ids = ~V021, strata = ~V022, weights = ~peso,
-                       data = d, nest = TRUE)
-des <- subset(des_total, viva)
-dv  <- d[d$viva, ]
-
-
-## ======================================================================
-## 2. Análise exploratória e testes de associação
-## ======================================================================
-cat("N total:", nrow(d), " vivas:", nrow(dv), " falecidas:", sum(!d$viva),
-    " completas:", sum(dv$completa), "\n")
-cat("PSU:", length(unique(dv$V021)), " estratos:", length(unique(dv$V022)),
-    " gl:", degf(des), " mães:", length(unique(dv$CASEID)), "\n")
-
-ic <- function(v, ds = des) { p <- svyciprop(make.formula(v), ds, method = "logit", na.rm = TRUE)
-  c(p = as.numeric(p), li = unname(confint(p)[1]), ls = unname(confint(p)[2])) }
-cat("\n== Cobertura por vacina (ponderada) ==\n")
-cob <- t(sapply(c(names(doses), "completa", "zero"), function(v) c(n = sum(dv[[v]]), ic(v))))
-print(round(cob, 4)); write.csv(cob, "resultados/cobertura_vacinas.csv")
-cat("deff completa:\n"); print(svymean(~completa, des, deff = "replace"))
-cat("Sem ponderação:", mean(dv$completa), "\n")
-
-cat("\n== Por idade (meses) ==\n")
-for (g in levels(dv$idade_c)) { s <- subset(des, idade_c == g)
-  cat(g, "n=", sum(dv$idade_c == g), " completas=", sum(dv$completa[dv$idade_c == g]),
-      round(100 * ic("completa", s), 1), "\n") }
-mes <- sapply(0:11, function(m) { s <- subset(des, B19 == m)
-  sapply(c("BCG","DPT3","Polio3","Sarampo","completa"), function(v) as.numeric(coef(svymean(make.formula(v), s)))) })
-colnames(mes) <- 0:11; print(round(100 * mes, 1)); write.csv(mes, "resultados/cobertura_mes.csv")
-
-cat("\n== 9-11 meses: cobertura por vacina ==\n")
-s911 <- subset(des, B19 >= 9)
-print(round(100 * t(sapply(c(names(doses), "completa", "zero"), ic, ds = s911)), 1))
-
-cat("\n== Por província ==\n")
-prov <- t(sapply(levels(dv$provincia), function(g) { s <- subset(des, provincia == g)
-  c(n = sum(dv$provincia == g), comp = as.numeric(ic("completa", s)),
-    dpt3 = as.numeric(coef(svymean(~dpt3, s))), zero = as.numeric(coef(svymean(~zero, s)))) }))
-cp <- t(sapply(levels(dv$provincia), function(g) ic("completa", subset(des, provincia == g))))
-prov <- cbind(prov[, c("n","dpt3","zero")], cp)
-print(round(prov, 3)); write.csv(prov, "resultados/provincias.csv")
-print(svychisq(~provincia + completa, des, statistic = "F"))
-print(svychisq(~regiao + completa, des, statistic = "F"))
-
-cat("\n== Tabelas bivariadas com testes de Rao-Scott ==\n")
-vars <- c("idade_c","sexo","residencia","regiao","riqueza","escol_mae","idade_mae","estado_civil",
-  "ocup_mae","religiao","media","criancas5","cpn","parto","cpos",
-  "idade_par","escol_par","ocup_par")
-biv <- do.call(rbind, lapply(vars, function(v) {
-  s <- des[!is.na(des$variables[[v]]), ]
-  tt <- svychisq(make.formula(c(v, "completa")), s, statistic = "F")
-  tab <- svymean(make.formula(v), s)
-  do.call(rbind, lapply(levels(dv[[v]]), function(l) {
-    idx <- !is.na(dv[[v]]) & dv[[v]] == l
-    sl <- s[s$variables[[v]] == l, ]
-    p <- ic("completa", sl)
-    data.frame(var = v, cat = l, n = sum(idx), pctw = 100 * as.numeric(coef(tab)[paste0(v, l)]),
-      ncomp = sum(dv$completa[idx]), comp = 100*p[1], li = 100*p[2], ls = 100*p[3],
-      F = unname(tt$statistic), p = unname(tt$p.value), N = sum(!is.na(dv[[v]])))
-  }))
-}))
-rownames(biv) <- NULL
-print(format(biv, digits = 3), row.names = FALSE)
-write.csv(biv, "resultados/bivariada.csv", row.names = FALSE)
-cat("\nOmissos:\n"); print(sapply(dv[vars], function(x) sum(is.na(x))))
-cat("\nIdade mediana:", median(dv$B19), "\n")
-cat("Doses (códigos 1/3 cartão vs 2 declaradas):\n")
-tab <- table(unlist(dv[, doses])); print(tab); print(round(prop.table(tab[c("1","2","3")]),3))
-cat("Número de doses (pond.)\n"); print(round(100*prop.table(svytable(~ndoses, des)),1))
-cat("Falecidas por idade:\n"); print(table(d$idade_c, d$viva))
-
-
-## ======================================================================
-## 3. Selecção de variáveis (stepwise)
-## ======================================================================
-## (a) Triagem: associação ajustada à idade, com plano amostral (p < 0,20)
-cand <- c("sexo","residencia","regiao","riqueza","escol_mae","idade_mae","estado_civil",
-          "ocup_mae","religiao","media","criancas5","cpn","parto","cpos")
-tri <- t(sapply(cand, function(v) { s <- des[!is.na(des$variables[[v]]), ]
-  m <- svyglm(reformulate(c("idade_c", v), "completa"), s, family = quasibinomial())
-  t <- regTermTest(m, v); c(F = as.numeric(t$Ftest), gl = t$df, p = as.numeric(t$p)) }))
-print(signif(tri, 4)); write.csv(tri, "resultados/triagem.csv")
-sel <- cand[tri[, "p"] < 0.20]; print(sel)
-sel <- c("idade_c", sel)
-mc <- dv[complete.cases(dv[, sel]), ]
-cat("Casos completos:", nrow(mc), " eventos:", sum(mc$completa), "\n")
-## (b) Stepwise sem plano amostral
-full <- glm(reformulate(paste0("(", paste(sel, collapse = "+"), ")^2"), "completa"), binomial, mc, maxit = 100)
-main <- glm(reformulate(sel, "completa"), binomial, mc)
-up <- formula(full); lo <- ~ idade_c
-info <- function(nm, m) { r <- data.frame(modelo = nm, parametros = length(coef(m)), AIC = AIC(m),
-  BIC = BIC(m), maxabs = max(abs(coef(m))), inter = sum(grepl(":", attr(terms(m), "term.labels"))),
-  formula = paste(deparse(formula(m), width.cutoff = 500), collapse = " "))
-  print(r); r }
-res <- rbind(info("Completo (todas as interaccoes 2a ordem)", full), info("Efeitos principais", main))
-bic_full <- stepAIC(full, scope = list(lower = lo, upper = up), direction = "both", k = log(nrow(mc)), trace = 0)
-res <- rbind(res, info("Stepwise BIC a partir do completo", bic_full))
-aic_main <- stepAIC(main, scope = list(lower = lo, upper = up), direction = "both", k = 2, trace = 0)
-res <- rbind(res, info("Stepwise AIC a partir dos efeitos principais", aic_main))
-bic_main <- stepAIC(main, scope = list(lower = lo, upper = up), direction = "both", k = log(nrow(mc)), trace = 0)
-res <- rbind(res, info("Stepwise BIC a partir dos efeitos principais", bic_main))
-write.csv(res, "resultados/seleccao.csv", row.names = FALSE)
-save(sel, aic_main, bic_full, bic_main, res, file = "resultados/seleccao.RData")
-aic_full <- stepAIC(full, scope = list(lower = lo, upper = up), direction = "both", k = 2, trace = 0)
-res <- rbind(res, info("Stepwise AIC a partir do completo", aic_full))
-write.csv(res, "resultados/seleccao.csv", row.names = FALSE)
-save(sel, aic_main, bic_full, bic_main, aic_full, res, file = "resultados/seleccao.RData")
-cat("FIM\n")
-
-
-## ======================================================================
-## 4. Reajuste do modelo com o plano amostral
-## ======================================================================
-load("resultados/seleccao.RData")
-vars <- all.vars(formula(aic_main))[-1]
-ds <- des[complete.cases(des$variables[, vars]), ]
-m <- svyglm(formula(aic_main), ds, family = quasibinomial())
-hist <- list(); passo <- 0
-repeat {
-  drop <- setdiff(drop.scope(terms(m)), "idade_c")
-  p <- sapply(drop, function(t) as.numeric(regTermTest(m, t)$p))
-  passo <- passo + 1; print(signif(p, 3))
-  if (max(p) <= 0.05) break
-  w <- names(which.max(p)); cat("-> remover", w, "\n")
-  hist[[passo]] <- data.frame(passo = passo, termo = w, p = max(p))
-  m <- update(m, as.formula(paste(". ~ . -", w)))
-}
-hist <- do.call(rbind, hist); print(hist); write.csv(hist, "resultados/eliminacao.csv", row.names = FALSE)
-print(formula(m))
-
-
-## ======================================================================
-## 5. Modelo final, odds ratios, diagnóstico e sensibilidade
-## ======================================================================
-load("resultados/seleccao.RData")
-## Modelo seleccionado após a eliminação (script 04): inclui regiao:riqueza.
-## Essa interacção tem celas muito pequenas no Sul e reduz o número de eventos
-## por parâmetro para menos de 10; o modelo principal não a inclui e o modelo
-## com a interacção é apresentado como análise complementar.
-form <- completa ~ idade_c + regiao + riqueza + escol_mae + media + criancas5 + media:criancas5
-m <- svyglm(form, des, family = quasibinomial())
-V <- vcov(m); b <- coef(m); gl <- degf(des) + 1 - length(b)
-tq <- qt(0.975, gl)
-cat("n =", length(resid(m)), " gl resid =", m$df.residual, "\n")
-tab <- data.frame(termo = names(b), beta = b, ep = sqrt(diag(V)), OR = exp(b),
-  li = exp(b - tq*sqrt(diag(V))), ls = exp(b + tq*sqrt(diag(V))))
-tab$p <- 2*pt(-abs(tab$beta/tab$ep), m$df.residual)
-tab$li <- exp(b - qt(.975, m$df.residual)*tab$ep); tab$ls <- exp(b + qt(.975, m$df.residual)*tab$ep)
-print(format(tab, digits = 4), row.names = FALSE); write.csv(tab, "resultados/modelo_final.csv", row.names = FALSE)
-cat("\n== Testes de Wald por termo ==\n")
-tw <- do.call(rbind, lapply(attr(terms(m), "term.labels"), function(t) { r <- regTermTest(m, t)
-  data.frame(termo = t, F = as.numeric(r$Ftest), gl1 = r$df, gl2 = r$ddf, p = as.numeric(r$p)) }))
-print(tw); write.csv(tw, "resultados/wald.csv", row.names = FALSE)
-
-## ---- Contrastes da interacção -------------------------------------------
-X <- function(media, cr) { nd <- data.frame(idade_c = factor("0-5", levels(dv$idade_c)),
-  regiao = factor("Norte", levels(dv$regiao)), escol_mae = factor("Nenhuma", levels(dv$escol_mae)),
-  riqueza = factor("Muito pobre", levels(dv$riqueza)), media = factor(media, levels(dv$media)),
-  criancas5 = factor(cr, levels(dv$criancas5)))
-  model.matrix(delete.response(terms(m)), nd, xlev = m$xlevels)[1, names(b)] }
-ctr <- function(lab, L) { e <- sum(L*b); s <- sqrt(drop(t(L) %*% V %*% L))
-  data.frame(contraste = lab, OR = exp(e), li = exp(e - qt(.975, m$df.residual)*s),
-             ls = exp(e + qt(.975, m$df.residual)*s), p = 2*pt(-abs(e/s), m$df.residual)) }
-cr <- levels(dv$criancas5)
-con <- rbind(
-  do.call(rbind, lapply(cr, function(k) ctr(paste("Media Sim vs Nao | criancas", k), X("Sim", k) - X("Não", k)))),
-  do.call(rbind, lapply(c("Não","Sim"), function(g) rbind(
-    ctr(paste("2 vs 0-1 | media", g), X(g,"2") - X(g,"0-1")),
-    ctr(paste("3+ vs 0-1 | media", g), X(g,"3 ou mais") - X(g,"0-1")),
-    ctr(paste("3+ vs 2 | media", g), X(g,"3 ou mais") - X(g,"2"))))),
-  do.call(rbind, lapply(cr, function(k) ctr(paste("Media Sim,", k, "vs Nao, 0-1"), X("Sim", k) - X("Não", "0-1")))),
-  ctr("Sec vs Primaria", { L <- 0*b; L["escol_maeSecundária ou mais"] <- 1; L["escol_maePrimária"] <- -1; L }),
-  ctr("Sul vs Centro", { L <- 0*b; L["regiaoSul"] <- 1; L["regiaoCentro"] <- -1; L }),
-  ctr("Muito rico vs Rico", { L <- 0*b; L["riquezaMuito rico"] <- 1; L["riquezaRico"] <- -1; L }),
-  ctr("Muito rico vs Pobre", { L <- 0*b; L["riquezaMuito rico"] <- 1; L["riquezaPobre"] <- -1; L }))
-print(format(con, digits = 3), row.names = FALSE); write.csv(con, "resultados/contrastes.csv", row.names = FALSE)
-
-## ---- Probabilidades preditas padronizadas (ponderadas) --------------------
-padr <- function(set, base = dv) { nd <- base; for (v in names(set)) nd[[v]] <- factor(set[[v]], levels(dv[[v]]))
-  M <- model.matrix(delete.response(terms(m)), nd, xlev = m$xlevels)[, names(b)]
-  p <- plogis(drop(M %*% b)); w <- nd$peso; pm <- sum(w*p)/sum(w)
-  g <- colSums(w*p*(1-p)*M)/sum(w); se <- sqrt(drop(t(g) %*% V %*% g)); sl <- se/(pm*(1-pm))
-  c(p = pm, li = plogis(qlogis(pm) - 1.96*sl), ls = plogis(qlogis(pm) + 1.96*sl)) }
-pp <- expand.grid(media = c("Não","Sim"), criancas5 = cr, stringsAsFactors = FALSE)
-b911 <- dv[dv$B19 >= 9, ]
-r1 <- t(mapply(function(a, k) padr(list(media = a, criancas5 = k, idade_c = "9-11"), b911), pp$media, pp$criancas5))
-pp <- cbind(pp, r1); print(pp, row.names = FALSE); write.csv(pp, "resultados/preditas_inter.csv", row.names = FALSE)
-cat("\nPreditas marginais, 9-11 meses\n")
-pm <- do.call(rbind, lapply(c("regiao","riqueza","escol_mae"), function(v) do.call(rbind, lapply(levels(dv[[v]]), function(l) {
-  s <- list(l, "9-11"); names(s) <- c(v, "idade_c"); data.frame(var = v, cat = l, t(padr(s, b911))) }))))
-print(pm); write.csv(pm, "resultados/preditas_marg.csv", row.names = FALSE)
-perfil <- function(reg, riq, esc, med, k) { s <- list(idade_c="9-11", regiao=reg, riqueza=riq, escol_mae=esc, media=med, criancas5=k)
-  padr(s, b911[1:2, ]) }
-cat("Perfil desfavorável:", perfil("Norte","Muito pobre","Nenhuma","Não","2"), "\n")
-cat("Perfil favorável:", perfil("Sul","Muito rico","Secundária ou mais","Sim","2"), "\n")
-
-## ---- Tabela de OR brutos, ajustados à idade e multivariável ----------------
-ors <- function(mm, pref) { co <- coef(mm); s <- sqrt(diag(vcov(mm))); q <- qt(.975, mm$df.residual)
-  data.frame(termo = names(co), OR = exp(co), li = exp(co - q*s), ls = exp(co + q*s),
-             p = 2*pt(-abs(co/s), mm$df.residual), modelo = pref, row.names = NULL) }
-allv <- c("residencia","regiao","riqueza","escol_mae","religiao","media","criancas5","cpn","parto")
-bruto <- do.call(rbind, lapply(allv, function(v) { s <- des[!is.na(des$variables[[v]]), ]
-  r <- ors(svyglm(reformulate(v, "completa"), s, family = quasibinomial()), "bruto"); r[-1, ] }))
-mfull <- svyglm(reformulate(c("idade_c", allv), "completa"), des[complete.cases(des$variables[, allv]), ], family = quasibinomial())
-multi <- ors(mfull, "multi")[-1, ]
-cat("n modelo multivariável:", length(resid(mfull)), "\n")
-print(format(rbind(bruto, multi), digits = 3), row.names = FALSE)
-write.csv(rbind(bruto, multi), "resultados/or_brutos_multi.csv", row.names = FALSE)
-
-## ---- Variáveis excluídas: contributo quando acrescentadas ao modelo final --
-cat("\n== Acrescentando variáveis excluídas ==\n")
-ex <- do.call(rbind, lapply(c("sexo","residencia","religiao","parto","cpn","cpos","idade_mae","estado_civil","ocup_mae"), function(v) {
-  s <- des[!is.na(des$variables[[v]]), ]; mm <- svyglm(update(form, paste(". ~ . +", v)), s, family = quasibinomial())
-  r <- regTermTest(mm, v); data.frame(var = v, n = length(resid(mm)), F = as.numeric(r$Ftest), gl = r$df, p = as.numeric(r$p)) }))
-print(ex); write.csv(ex, "resultados/excluidas.csv", row.names = FALSE)
-
-## ---- Diagnóstico ----------------------------------------------------------
-auc <- function(p, y, w) { o <- order(-p); p <- p[o]; y <- y[o]; w <- w[o]
-  tp <- cumsum(w*y)/sum(w*y); fp <- cumsum(w*(1-y))/sum(w*(1-y)); k <- !duplicated(p, fromLast = TRUE)
-  tp <- c(0, tp[k]); fp <- c(0, fp[k]); list(auc = sum(diff(fp)*(head(tp,-1) + tail(tp,-1))/2), tp = tp, fp = fp, cut = c(Inf, p[k])) }
-ph <- as.numeric(fitted(m)); y <- dv$completa; w <- dv$peso
-mage <- svyglm(completa ~ idade_c, des, family = quasibinomial())
-A <- auc(ph, y, w); A0 <- auc(as.numeric(fitted(mage)), y, w)
-cat("AUC final:", A$auc, " AUC só idade:", A0$auc, "\n")
-i9 <- dv$B19 >= 9; cat("AUC final dentro de 9-11:", auc(ph[i9], y[i9], w[i9])$auc, "\n")
-J <- A$tp - A$fp; k <- which.max(J); cat("Corte de Youden:", A$cut[k], " sens:", A$tp[k], " espec:", 1 - A$fp[k], "\n")
-roc <- rbind(data.frame(fp = A$fp, tp = A$tp, modelo = "Modelo final"), data.frame(fp = A0$fp, tp = A0$tp, modelo = "Apenas idade"))
-write.csv(roc, "resultados/roc.csv", row.names = FALSE)
-## Teste de Archer-Lemeshow: resíduo médio por grupos ponderados de risco
-archer <- function(dd, y, w, ph, g, ficheiro) {
-  o <- order(ph); cw <- cumsum(w[o])/sum(w); gr <- integer(length(y)); gr[o] <- pmin(floor(cw*g) + 1, g)
-  gr <- ave(gr, ph, FUN = min); dd$variables$res <- y - ph; dd$variables$gr <- factor(gr)
-  r <- regTermTest(svyglm(res ~ gr, dd), "gr"); print(r)
-  ob <- t(sapply(split(seq_along(y), gr), function(i) c(n = length(i),
-        obs = weighted.mean(y[i], w[i]), esp = weighted.mean(ph[i], w[i]))))
-  print(round(ob, 4)); write.csv(ob, ficheiro); r }
-## Amostra completa: os grupos de baixo risco quase não têm eventos (variância ~0),
-## o que torna a estatística instável; reporta-se a calibração observada/esperada
-al_todos <- archer(des, y, w, ph, 10, "resultados/calibracao.csv")
-## Idades elegíveis (9-11 meses)
-s9 <- subset(des, B19 >= 9); m9 <- svyglm(update(form, . ~ . - idade_c), s9, family = quasibinomial())
-al9 <- archer(s9, y[dv$B19 >= 9], w[dv$B19 >= 9], as.numeric(fitted(m9)), 10, "resultados/calibracao911.csv")
-cat("AUC modelo 9-11:", auc(as.numeric(fitted(m9)), y[dv$B19 >= 9], w[dv$B19 >= 9])$auc, "\n")
-cat("Parâmetros (sem constante):", length(b) - 1, " eventos por parâmetro:", sum(y)/(length(b) - 1), "\n")
-cat("Pseudo R2:\n"); print(psrsq(m, method = "Cox-Snell")); print(psrsq(m, method = "Nagelkerke"))
-## GVIF (efeitos principais do modelo final)
-g0 <- glm(completa ~ idade_c + regiao + riqueza + escol_mae + media + criancas5, binomial, dv)
-R <- cov2cor(vcov(g0)[-1, -1]); as <- attr(model.matrix(g0), "assign")[-1]; tl <- attr(terms(g0), "term.labels")
-gv <- t(sapply(seq_along(tl), function(j) { i <- which(as == j)
-  G <- det(R[i, i, drop = FALSE])*det(R[-i, -i, drop = FALSE])/det(R); c(GVIF = G, gl = length(i), aj = G^(1/(2*length(i)))) }))
-rownames(gv) <- tl; print(round(gv, 3)); write.csv(gv, "resultados/gvif.csv")
-
-## ---- Análises de sensibilidade --------------------------------------------
-res_s <- function(mm, nome) { r <- ors(mm, nome); r$n <- length(resid(mm)); r }
-s1 <- subset(des, B19 >= 9)
-m1 <- svyglm(update(form, . ~ . - idade_c), s1, family = quasibinomial())
-st <- subset(des_total, TRUE)
-m2 <- svyglm(form, st, family = quasibinomial())
-s3 <- subset(des, estado_civil == "Em união" & !is.na(escol_par) & !is.na(ocup_par))
-m3 <- svyglm(update(form, . ~ . + escol_par + ocup_par), s3, family = quasibinomial())
-m4 <- svyglm(update(form, . ~ . - idade_c + factor(B19)), s1, family = quasibinomial())
-m5 <- svyglm(update(form, . ~ . + regiao:riqueza), des, family = quasibinomial())
-m6 <- svyglm(update(form, . ~ . + parto), des, family = quasibinomial())
-sens <- rbind(res_s(m, "final"), res_s(m1, "9-11"), res_s(m2, "com_falecidas"), res_s(m3, "em_uniao"),
-              res_s(m5, "regiao_riqueza"), res_s(m6, "com_parto"))
-write.csv(sens, "resultados/sensibilidade.csv", row.names = FALSE)
-print(format(sens, digits = 3), row.names = FALSE)
-for (z in list(list(m1,"9-11"), list(m2,"falecidas"), list(m3,"uniao"), list(m5,"com regiao:riqueza"), list(m6,"com parto"))) { cat("\n--", z[[2]], "\n"); for (t in c("riqueza","escol_mae","regiao","media:criancas5")) { r <- regTermTest(z[[1]], t); cat(t, signif(as.numeric(r$p), 3), "\n") } }
-cat("\nregiao:riqueza\n"); print(regTermTest(m5, "regiao:riqueza")); cat("EPV com interaccao:", sum(y)/(length(coef(m5))-1), "\n")
-cat("parto\n"); print(regTermTest(m6, "parto"))
-cat("\nParceiro:\n"); print(regTermTest(m3, "escol_par")); print(regTermTest(m3, "ocup_par"))
-cat("\n9-11 com idade em meses:\n"); print(round(exp(coef(m4)), 2)); print(regTermTest(m4, "media:criancas5"))
-cat("9-11 n =", sum(dv$B19 >= 9), " eventos", sum(dv$completa[dv$B19 >= 9]), "\n")
-## Predições do modelo com regiao:riqueza (9-11 meses)
-b5 <- coef(m5); V5 <- vcov(m5)
-rr <- do.call(rbind, lapply(levels(dv$regiao), function(g) do.call(rbind, lapply(levels(dv$riqueza), function(q) {
-  nd <- dv[dv$B19 >= 9, ]; nd$regiao <- factor(g, levels(dv$regiao)); nd$riqueza <- factor(q, levels(dv$riqueza))
-  M <- model.matrix(delete.response(terms(m5)), nd, xlev = m5$xlevels)[, names(b5)]
-  p <- plogis(drop(M %*% b5)); pw <- nd$peso; pm <- sum(pw*p)/sum(pw); gg <- colSums(pw*p*(1-p)*M)/sum(pw)
-  sl <- sqrt(drop(t(gg) %*% V5 %*% gg))/(pm*(1-pm))
-  data.frame(regiao = g, riqueza = q, n = sum(dv$regiao == g & dv$riqueza == q), p = pm,
-             li = plogis(qlogis(pm) - 1.96*sl), ls = plogis(qlogis(pm) + 1.96*sl)) }))))
-print(rr); write.csv(rr, "resultados/preditas_regiao_riqueza.csv", row.names = FALSE)
-## Modelo sem plano amostral (para comparação)
-g1 <- glm(form, binomial, dv)
-cmp <- data.frame(termo = names(b), OR_plano = exp(b), ep_plano = sqrt(diag(V)), OR_sem = exp(coef(g1)), ep_sem = sqrt(diag(vcov(g1))), p_sem = summary(g1)$coef[,4])
-print(format(cmp, digits = 3), row.names = FALSE); write.csv(cmp, "resultados/com_sem_plano.csv", row.names = FALSE)
-## Descritiva extra
-cat("\n"); for (v in c("residencia","riqueza","escol_mae","parto","media")) { cat(v,"\n"); print(round(100*prop.table(svytable(reformulate(c(v,"regiao")), des), 2),1)) }
-print(svymean(~I(B19 >= 9), des)); print(table(dv$idade_c, dv$regiao))
-cat("deff:\n"); print(svymean(~completa, des, deff = "replace"))
-print(table(dv$media, dv$criancas5, dv$idade_c, dv$completa))
-
-
-## ======================================================================
-## 6. Figuras
-## ======================================================================
-library(ggplot2)
-azul <- "#1F4E79"; laranja <- "#D9822B"
-tema <- theme_minimal(base_size = 10) + theme(panel.grid.minor = element_blank(), legend.position = "top",
-  legend.title = element_blank(), plot.margin = margin(4, 8, 4, 4))
-grava <- function(n, p, w, h) ggsave(paste0("figuras/", n, ".pdf"), p, width = w, height = h, device = cairo_pdf)
-ic <- function(v, ds) { p <- svyciprop(make.formula(v), ds, method = "logit"); c(100*as.numeric(p), 100*confint(p)) }
-## F1 cobertura por vacina
-v <- c(names(doses), "completa"); lab <- c("BCG","DPT 1","DPT 2","DPT 3","Pólio 1","Pólio 2","Pólio 3","Sarampo","Completa")
-g <- list("0-11 meses" = des, "9-11 meses" = subset(des, B19 >= 9))
-f1 <- do.call(rbind, lapply(names(g), function(n) do.call(rbind, lapply(seq_along(v), function(i) {
-  r <- ic(v[i], g[[n]]); data.frame(grupo = n, vac = lab[i], p = r[1], li = r[2], ls = r[3]) }))))
-f1$vac <- factor(f1$vac, lab)
-grava("fig_vacinas", ggplot(f1, aes(vac, p, fill = grupo)) + geom_col(position = position_dodge(.75), width = .7) +
-  geom_errorbar(aes(ymin = li, ymax = ls), position = position_dodge(.75), width = .25, linewidth = .3) +
-  geom_text(aes(y = ls + 1.5, label = sprintf("%.0f", p)), position = position_dodge(.75), size = 2.5, vjust = 0) +
-  scale_fill_manual(values = c(azul, laranja)) + scale_y_continuous(limits = c(0, 95)) +
-  labs(x = NULL, y = "Cobertura ponderada (%)") + tema, 5.4, 2.6)
-## F2 por idade em meses
-m <- read.csv("resultados/cobertura_mes.csv", row.names = 1, check.names = FALSE)
-rot <- c(BCG = "BCG", DPT3 = "DPT 3", Polio3 = "Pólio 3", Sarampo = "Sarampo", completa = "Completa")
-f2 <- do.call(rbind, lapply(rownames(m), function(r) data.frame(v = unname(rot[r]), mes = 0:11, p = 100*as.numeric(m[r, ]))))
-f2$v <- factor(f2$v, rot)
-grava("fig_idade", ggplot(f2, aes(mes, p, colour = v, linetype = v, shape = v)) + geom_line(linewidth = .6) + geom_point(size = 1.6) +
-  geom_vline(xintercept = 9, linetype = "dotted", colour = "grey40") +
-  annotate("text", x = 8.85, y = 70, label = "idade recomendada\npara o sarampo", hjust = 1, size = 2.6, colour = "grey30") +
-  scale_colour_manual(values = c("#555555", azul, "#2E8B57", laranja, "#B22222")) +
-  scale_x_continuous(breaks = 0:11) + labs(x = "Idade da criança (meses)", y = "Cobertura ponderada (%)") + tema, 5.4, 2.6)
-## F3 províncias
-p <- read.csv("resultados/provincias.csv", row.names = 1)
-f3 <- data.frame(prov = rownames(p), n = p$n, p = 100*p$p, li = 100*p$li, ls = 100*p$ls)
-nac <- ic("completa", des)[1]
-grava("fig_provincias", ggplot(f3, aes(p, reorder(prov, p))) + geom_vline(xintercept = nac, linetype = "dashed", colour = laranja) +
-  geom_errorbar(aes(xmin = li, xmax = ls), width = .25, colour = azul, orientation = "y") + geom_point(colour = azul, size = 2) +
-  labs(x = "Crianças completamente vacinadas (%, IC 95%)", y = NULL) + tema, 5.2, 2.6)
-## F4 forest plot (modelo final, sem idade)
-t <- read.csv("resultados/modelo_final.csv")
-t <- t[!grepl("Intercept|idade|:|media|criancas", t$termo), ]
-t$rot <- c("Centro vs Norte", "Sul vs Norte", "Riqueza: pobre", "Riqueza: médio", "Riqueza: rico",
-  "Riqueza: muito rico", "Mãe: ensino primário", "Mãe: secundário ou mais")
-cn <- read.csv("resultados/contrastes.csv")[1:3, ]
-inter <- data.frame(rot = paste0("Media (sim vs não): ", c("0-1", "2", "3+"), " crianças"), OR = cn$OR, li = cn$li, ls = cn$ls)
-f4 <- rbind(t[, c("rot","OR","li","ls")], inter); f4$rot <- factor(f4$rot, rev(f4$rot))
-f4$sig <- ifelse(f4$li > 1 | f4$ls < 1, "p < 0,05", "p ≥ 0,05")
-grava("fig_forest", ggplot(f4, aes(OR, rot, colour = sig)) + geom_vline(xintercept = 1, linetype = "dashed", colour = "grey50") +
-  geom_errorbar(aes(xmin = li, xmax = ls), width = .25, orientation = "y") + geom_point(size = 2) +
-  scale_x_log10(breaks = c(.1, .25, .5, 1, 2, 4, 8, 16, 24), labels = c("0,1","0,25","0,5","1","2","4","8","16","24")) + scale_colour_manual(values = c("p < 0,05" = azul, "p ≥ 0,05" = "grey55")) +
-  labs(x = "Odds ratio ajustado (escala logarítmica, IC 95%)", y = NULL) + tema, 5.3, 2.8)
-## F5 interacção
-pp <- read.csv("resultados/preditas_inter.csv")
-pp$criancas5 <- factor(pp$criancas5, levels(dv$criancas5)); pp$media <- factor(pp$media, c("Não","Sim"), c("Sem exposição aos media","Com exposição aos media"))
-grava("fig_interaccao", ggplot(pp, aes(criancas5, 100*p, colour = media, group = media)) +
-  geom_line(position = position_dodge(.2)) + geom_point(position = position_dodge(.2), size = 2.2) +
-  geom_errorbar(aes(ymin = 100*li, ymax = 100*ls), width = .15, position = position_dodge(.2)) +
-  scale_colour_manual(values = c(laranja, azul)) + scale_y_continuous(limits = c(0, 70)) +
-  labs(x = "Crianças com 5 anos ou menos no agregado", y = "Probabilidade predita (%)") + tema, 4.8, 2.4)
-## F6 ROC
-r <- read.csv("resultados/roc.csv")
-r$modelo <- factor(r$modelo, c("Modelo final","Apenas idade"), c("Modelo final (AUC = 0,935)","Apenas idade (AUC = 0,877)"))
-grava("fig_roc", ggplot(r, aes(fp, tp, colour = modelo)) + geom_abline(linetype = "dotted") + geom_line(linewidth = .7) +
-  scale_colour_manual(values = c(azul, laranja)) + coord_equal() +
-  scale_x_continuous(labels = function(v) format(v, decimal.mark = ",")) + scale_y_continuous(labels = function(v) format(v, decimal.mark = ",")) +
-  labs(x = "1 − especificidade", y = "Sensibilidade") + tema + theme(legend.position = "right", legend.direction = "vertical", legend.text = element_text(size = 9)), 4.8, 2.5)
-
-
-## ======================================================================
-## 7. Tabelas
-## ======================================================================
+set.seed(2026)
+dir.create("figuras", showWarnings = FALSE)
 dir.create("tabelas", showWarnings = FALSE)
-f <- function(x, d = 1) formatC(x, format = "f", digits = d, decimal.mark = ",")
-fp <- function(p) ifelse(p < 0.001, "$<$0,001", f(p, 3))
-icf <- function(e, li, ls, d = 2) paste0(f(e, d), " (", f(li, d), "--", f(ls, d), ")")
-grava <- function(x, n) writeLines(enc2utf8(x), paste0("tabelas/", n, ".tex"), useBytes = TRUE)
-ic <- function(v, ds) { p <- svyciprop(make.formula(v), ds, method = "logit"); c(as.numeric(p), confint(p)) }
 
-## Cobertura por vacina
-v <- c(names(doses), "completa", "zero")
-lab <- c("BCG", "DPT/penta 1", "DPT/penta 2", "DPT/penta 3", "Poliomielite 1", "Poliomielite 2",
-         "Poliomielite 3", "Sarampo 1", "\\textbf{Completamente vacinada}", "Nenhuma das 8 doses")
-cod <- c(doses, "---", "---"); s9 <- subset(des, B19 >= 9)
-l <- sapply(seq_along(v), function(i) { a <- 100*ic(v[i], des); b <- 100*ic(v[i], s9)
-  paste0(if (i == 9) "\\midrule\n" else "", lab[i], " & ", cod[i], " & ", sum(dv[[v[i]]]), " & ", icf(a[1],a[2],a[3],1),
-         " & ", sum(dv[[v[i]]][dv$B19 >= 9]), " & ", icf(b[1],b[2],b[3],1), " \\\\") })
-grava(l, "vacinas")
+#1. LEITURA
+dados <- read.csv("C:/Users/User/OneDrive/Desktop/ananalise de dados/Trabalho AD/Exame Normal/dados_criancas_menores_1ano.csv", stringsAsFactors = FALSE)
+dicionario <- read.csv("C:/Users/User/OneDrive/Desktop/ananalise de dados/Trabalho AD/Exame Normal/dicionario_variaveis.csv", stringsAsFactors = FALSE)
 
-## Bivariada
-b <- read.csv("resultados/bivariada.csv")
-nomes <- c(idade_c = "Idade da criança (meses)", sexo = "Sexo da criança", residencia = "Área de residência",
-  regiao = "Região", riqueza = "Índice de riqueza", escol_mae = "Escolaridade da mãe", idade_mae = "Idade da mãe (anos)",
-  estado_civil = "Estado civil", ocup_mae = "Ocupação da mãe", religiao = "Religião", media = "Exposição aos media",
-  criancas5 = "Crianças $\\le$5 anos no agregado", cpn = "Consultas pré-natais", parto = "Local do parto",
-  cpos = "Consulta pós-natal", idade_par = "Idade do parceiro$^{a}$", escol_par = "Escolaridade do parceiro$^{a}$",
-  ocup_par = "Ocupação do parceiro$^{a}$")
-padj <- sapply(names(nomes), function(x) { if (x == "idade_c") return(NA)
-  s <- des[!is.na(des$variables[[x]]), ]
-  regTermTest(svyglm(reformulate(c("idade_c", x), "completa"), s, family = quasibinomial()), x)$p })
-l <- c()
-for (x in names(nomes)) { bb <- b[b$var == x, ]
-  l <- c(l, paste0("\\multicolumn{6}{@{}l}{\\textit{", nomes[x], "}} & ", fp(bb$p[1]), " & ",
-                   if (is.na(padj[x])) "---" else fp(padj[x]), " \\\\*"))
-  for (i in seq_len(nrow(bb))) { k <- bb$cat[i]; j <- !is.na(dv[[x]]) & dv[[x]] == k
-    s <- s9[!is.na(s9$variables[[x]]) & s9$variables[[x]] == k, ]; q <- 100*as.numeric(coef(svymean(~completa, s)))
-    kk <- gsub("0-1", "0--1", gsub("1-3", "1--3", gsub("^([0-9]+)-([0-9]+)$", "\\1--\\2", k)))
-    l <- c(l, paste0("\\quad ", kk, " & ", bb$n[i], " & ", f(bb$pctw[i]), " & ", bb$ncomp[i], " & ",
-      icf(bb$comp[i], bb$li[i], bb$ls[i], 1), " & ", if (sum(j & dv$B19 >= 9) == 0) "---" else paste0(f(q), "\\,{\\scriptsize(", sum(j & dv$B19 >= 9), ")}"), " & & \\\\",
-      if (i < nrow(bb)) "*" else "")) }
+dim(dados)
+glimpse(dados)
+
+
+# 2. VARIÁVEL DEPENDENTE
+recebeu <- function(x) x %in% c(1, 2, 3)
+
+dados <- dados %>%
+mutate(across(c(H2,H3,H5,H7,H4,H6,H8,H9), ~ as.numeric(as.character(.)))) %>%
+mutate(
+completo = recebeu(H2) & recebeu(H3) & recebeu(H5) & recebeu(H7) &
+recebeu(H4) & recebeu(H6) & recebeu(H8) & recebeu(H9),
+estado = factor(ifelse(completo, "Completa", "Parcial"),
+levels = c("Completa","Parcial")),
+estado_num = as.integer(completo)
+)
+
+cat("\n== Variável dependente ==\n")
+print(table(dados$estado))
+print(round(prop.table(table(dados$estado))*100, 1))
+
+
+# 3. RECODIFICAÇÃO DAS INDEPENDENTES
+dados <- dados %>%
+mutate(
+sem_parceiro = is.na(V701) & is.na(V705) & is.na(V730),
+M14 = ifelse(as.numeric(M14) > 20, NA, as.numeric(M14)),
+M70_cat = factor(case_when(M70 == 0 ~ "Não",
+M70 == 1 ~ "Sim", TRUE ~ NA_character_),
+levels = c("Não","Sim")),
+M15_cat = factor(case_when(
+M15 %in% c(11,12,13) ~ "Casa",
+M15 %in% c(21:25,31:34) ~ "Unidade sanitária",
+TRUE ~ NA_character_),
+levels = c("Casa","Unidade sanitária")),
+V130_cat = factor(case_when(
+V130 == 1 ~ "Católica", V130 == 2 ~ "Protestante",
+V130 == 4 ~ "Islâmica",
+V130 %in% c(3,5,6,96) ~ "Outra", TRUE ~ NA_character_),
+levels = c("Católica","Protestante","Islâmica","Outra")),
+V025_cat = factor(V025, levels = c(1,2), labels = c("Urbano","Rural")),
+B4_cat = factor(B4, levels = c(1,2), labels = c("Masculino","Feminino")),
+V137 = as.numeric(V137),
+V106_cat = factor(V106, levels = 0:3,
+labels = c("Nenhuma","Primária","Secundária","Superior")),
+V013_cat = factor(V013, levels = 1:7,
+labels = c("15-19","20-24","25-29","30-34",
+"35-39","40-44","45-49")),
+V730_num = ifelse(as.numeric(V730) >= 95, NA, as.numeric(V730)),
+V730_cat = factor(case_when(
+sem_parceiro ~ "Sem parceiro",
+V730_num >= 15 & V730_num <= 19 ~ "15-19",
+V730_num >= 20 & V730_num <= 24 ~ "20-24",
+V730_num >= 25 & V730_num <= 29 ~ "25-29",
+V730_num >= 30 & V730_num <= 34 ~ "30-34",
+V730_num >= 35 & V730_num <= 39 ~ "35-39",
+V730_num >= 40 & V730_num <= 44 ~ "40-44",
+V730_num >= 45 & V730_num <= 49 ~ "45-49",
+V730_num >= 50 & V730_num <= 54 ~ "50-54",
+V730_num >= 55 ~ "55+",
+TRUE ~ NA_character_),
+levels = c("Sem parceiro","15-19","20-24","25-29","30-34",
+"35-39","40-44","45-49","50-54","55+")),
+V701_cat = factor(case_when(
+sem_parceiro ~ "Sem parceiro", V701 == 0 ~ "Nenhuma",
+V701 == 1 ~ "Primária", V701 == 2 ~ "Secundária",
+V701 == 3 ~ "Superior", TRUE ~ NA_character_),
+levels = c("Sem parceiro","Nenhuma","Primária","Secundária","Superior")),
+V501_cat = factor(case_when(
+V501 == 0 ~ "Nunca casou", V501 == 1 ~ "Casada",
+V501 == 2 ~ "União de facto", V501 == 3 ~ "Viúva",
+V501 == 4 ~ "Divorciada", V501 == 5 ~ "Separada",
+TRUE ~ NA_character_),
+levels = c("Nunca casou","Casada","União de facto",
+"Viúva","Divorciada","Separada")),
+V190_cat = factor(V190, levels = 1:5,
+labels = c("Mais pobre","Pobre","Médio","Rico","Mais rico")),
+V705_cat = factor(case_when(
+sem_parceiro ~ "Sem parceiro", V705 == 0 ~ "Sem ocupação",
+V705 %in% c(1:9, 96) ~ "Com ocupação", TRUE ~ NA_character_),
+levels = c("Sem parceiro","Sem ocupação","Com ocupação")),
+V717_cat = factor(case_when(
+V717 == 0 ~ "Sem ocupação",
+V717 %in% c(1:9,96) ~ "Com ocupação", TRUE ~ NA_character_),
+levels = c("Sem ocupação","Com ocupação")),
+V157_r = case_when(V157 %in% 1:3 ~ 1, V157 == 0 ~ 0, TRUE ~ NA_real_),
+V158_r = case_when(V158 %in% 1:3 ~ 1, V158 == 0 ~ 0, TRUE ~ NA_real_),
+V159_r = case_when(V159 %in% 1:3 ~ 1, V159 == 0 ~ 0, TRUE ~ NA_real_),
+exposicao = case_when(
+V157_r == 1 | V158_r == 1 | V159_r == 1 ~ 1,
+V157_r == 0 & V158_r == 0 & V159_r == 0 ~ 0,
+TRUE ~ NA_real_),
+exposicao_cat = factor(exposicao, levels = c(0,1),
+labels = c("Não exposta","Exposta")),
+B19_grupo = factor(case_when(
+B19 %in% 0:1 ~ "0-1 m", B19 %in% 2:3 ~ "2-3 m",
+B19 %in% 4:5 ~ "4-5 m", B19 %in% 6:8 ~ "6-8 m",
+B19 %in% 9:11 ~ "9-11 m", TRUE ~ NA_character_),
+levels = c("0-1 m","2-3 m","4-5 m","6-8 m","9-11 m"))
+) %>%
+mutate(
+V730_grp = fct_collapse(V730_cat,
+"<30" = c("15-19","20-24","25-29"),
+"30-39" = c("30-34","35-39"),
+"40+" = c("40-44","45-49","50-54","55+")),
+V501_grp = fct_collapse(V501_cat,
+"Casada/União" = c("Casada","União de facto"),
+"Outra" = c("Nunca casou","Viúva","Divorciada","Separada"))
+)
+
+
+# 4. PLANO AMOSTRAL
+dados <- dados %>%
+mutate(peso = V005 / 1000000, cluster = V021, estrato = V022)
+
+desenho <- svydesign(id = ~cluster, strata = ~estrato,
+weights = ~peso, data = dados, nest = TRUE)
+print(desenho)
+
+
+# 5. DESCRITIVAS
+vars_cat_all <- c("M70_cat","M15_cat","V130_cat","V025_cat","B4_cat",
+"V106_cat","V013_cat","V730_grp","V501_grp","V701_cat",
+"V190_cat","V705_cat","V717_cat","exposicao_cat","B19_grupo")
+
+# (A) Frequências
+tab_cat <- purrr::map_dfr(vars_cat_all, function(v) {
+x <- dados[[v]]; tab <- table(x)
+tibble(variavel = v, categoria = names(tab),
+n = as.integer(tab),
+pct = round(100 * as.integer(tab) / nrow(dados), 1))
+})
+write.csv(tab_cat, "tabelas/desc_categorias.csv", row.names = FALSE)
+
+# (B) Contínuas
+tab_cont <- purrr::map_dfr(c("M14","V137","B19"), function(v) {
+x <- dados[[v]]
+tibble(variavel = v, n = sum(!is.na(x)),
+media = round(mean(x, na.rm=TRUE), 2),
+dp = round(sd(x, na.rm=TRUE), 2),
+mediana = median(x, na.rm=TRUE),
+q1 = quantile(x, .25, na.rm=TRUE),
+q3 = quantile(x, .75, na.rm=TRUE),
+min = min(x, na.rm=TRUE), max = max(x, na.rm=TRUE))
+})
+write.csv(tab_cont, "tabelas/desc_continuas.csv", row.names = FALSE)
+
+# (C) Prevalência não ponderada por categoria
+tab_prev <- purrr::map_dfr(vars_cat_all, function(v) {
+dados %>% filter(!is.na(.data[[v]])) %>%
+group_by(categoria = .data[[v]]) %>%
+summarise(n = n(), n_vac = sum(estado_num, na.rm = TRUE),
+pct = round(100 * n_vac / n, 1), .groups = "drop") %>%
+mutate(variavel = v, .before = 1)
+})
+write.csv(tab_prev, "tabelas/desc_prevalencia.csv", row.names = FALSE)
+
+# (D) Prevalência ponderada
+vars_weight <- c("V025_cat","V106_cat","V190_cat","B19_grupo","M15_cat","exposicao_cat")
+tab_prev_pond <- purrr::map_dfr(vars_weight, function(v) {
+res <- svyby(~estado_num, as.formula(paste0("~", v)), desenho,
+svymean, na.rm = TRUE)
+as_tibble(res) %>% rename(!!v := 1, prev_pond = estado_num) %>%
+mutate(variavel = v, .before = 1,
+prev_pond_pct = round(100 * prev_pond, 1))
+})
+write.csv(tab_prev_pond, "tabelas/desc_prevalencia_ponderada.csv", row.names = FALSE)
+
+print(svymean(~estado_num, desenho, na.rm = TRUE))
+cat("\n== Prevalência por residência (ponderada) ==\n")
+print(svyby(~estado_num, ~V025_cat, desenho, svymean, na.rm = TRUE))
+
+
+# 6. TESTES BIVARIADOS
+for (v in vars_cat_all) {
+tab <- table(dados[[v]], dados$estado)
+if (all(dim(tab) > 1)) {
+test <- suppressWarnings(chisq.test(tab))
+cat(sprintf("%-15s p = %.4f\n", v, test$p.value))
 }
-grava(l, "bivariada")
-
-## Selecção
-s <- read.csv("resultados/seleccao.csv")
-ord <- c("Completo (todas as interaccoes 2a ordem)", "Efeitos principais", "Stepwise AIC a partir do completo",
-  "Stepwise BIC a partir do completo", "Stepwise AIC a partir dos efeitos principais", "Stepwise BIC a partir dos efeitos principais")
-lb <- c("Completo (todas as interacções duplas)", "Apenas efeitos principais", "\\textit{Stepwise} AIC, partindo do completo",
-  "\\textit{Stepwise} BIC, partindo do completo", "\\textit{Stepwise} AIC, partindo dos efeitos principais",
-  "\\textit{Stepwise} BIC, partindo dos efeitos principais")
-s <- s[match(ord, s$modelo), ]
-grava(paste0(lb, " & ", s$parametros, " & ", s$inter, " & ", f(s$AIC), " & ", f(s$BIC), " & ", f(s$maxabs), " \\\\"), "seleccao")
-
-tn <- function(t) { m <- c("idade_c" = "idade", "residencia" = "residência", "regiao" = "região", "riqueza" = "riqueza",
-  "escol_mae" = "escolaridade", "religiao" = "religião", "media" = "media", "criancas5" = "n.º de crianças", "parto" = "parto", "cpn" = "pré-natal")
-  sapply(strsplit(t, ":"), function(z) paste(m[z], collapse = " $\\times$ ")) }
-e <- read.csv("resultados/eliminacao.csv")
-grava(paste0(e$passo, " & ", tn(e$termo), " & ", fp(e$p), " \\\\"), "eliminacao")
-
-## OR brutos e multivariáveis
-o <- read.csv("resultados/or_brutos_multi.csv")
-vars <- list(residencia = "Residência", regiao = "Região", riqueza = "Riqueza", escol_mae = "Escolaridade da mãe",
-  religiao = "Religião", media = "Exposição aos media", criancas5 = "Crianças $\\le$5 anos", cpn = "Consultas pré-natais", parto = "Local do parto")
-l <- c()
-for (x in names(vars)) { lv <- levels(dv[[x]])
-  l <- c(l, paste0("\\multicolumn{5}{@{}l}{\\textit{", vars[[x]], "} (ref.: ", gsub("0-1","0--1",lv[1]), ")} \\\\"))
-  for (k in lv[-1]) { t <- paste0(x, k); a <- o[o$termo == t & o$modelo == "bruto", ]; m <- o[o$termo == t & o$modelo == "multi", ]
-    kk <- gsub("1-3", "1--3", k)
-    l <- c(l, paste0("\\quad ", kk, " & ", icf(a$OR,a$li,a$ls), " & ", fp(a$p), " & ", icf(m$OR,m$li,m$ls), " & ", fp(m$p), " \\\\")) }
 }
-grava(l, "or")
-
-## Modelo final
-m <- read.csv("resultados/modelo_final.csv"); w <- read.csv("resultados/wald.csv"); rownames(w) <- w$termo
-lin <- function(t, r) { z <- m[m$termo == t, ]; paste0(r, " & ", f(z$beta,3), " & ", f(z$ep,3), " & ", f(z$OR,2), " & (", f(z$li,2), "--", f(z$ls,2), ") & ", fp(z$p), " \\\\") }
-cab <- function(t, r) paste0("\\multicolumn{5}{@{}l}{\\textit{", r, "}} & ", fp(w[t, "p"]), "$^{W}$ \\\\")
-z <- m[1, ]
-l <- c(paste0("Constante & ", f(z$beta,3), " & ", f(z$ep,3), " & --- & --- & --- \\\\"),
-  cab("idade_c", "Idade da criança (ref.: 0--5 meses)"), lin("idade_c6-8", "\\quad 6--8 meses"), lin("idade_c9-11", "\\quad 9--11 meses"),
-  cab("regiao", "Região (ref.: Norte)"), lin("regiaoCentro", "\\quad Centro"), lin("regiaoSul", "\\quad Sul"),
-  cab("riqueza", "Índice de riqueza (ref.: muito pobre)"), sapply(c("Pobre","Médio","Rico","Muito rico"), function(k) lin(paste0("riqueza",k), paste0("\\quad ", k))),
-  cab("escol_mae", "Escolaridade da mãe (ref.: nenhuma)"), lin("escol_maePrimária", "\\quad Primária"), lin("escol_maeSecundária ou mais", "\\quad Secundária ou mais"),
-  cab("media", "Exposição aos media (ref.: não)"), lin("mediaSim", "\\quad Sim$^{b}$"),
-  cab("criancas5", "Crianças $\\le$5 anos (ref.: 0--1)"), lin("criancas52", "\\quad 2$^{b}$"), lin("criancas53 ou mais", "\\quad 3 ou mais$^{b}$"),
-  cab("media:criancas5", "Interacção media $\\times$ crianças"), lin("mediaSim:criancas52", "\\quad Sim $\\times$ 2"), lin("mediaSim:criancas53 ou mais", "\\quad Sim $\\times$ 3 ou mais"))
-grava(l, "modelo")
-
-## Contrastes
-k <- read.csv("resultados/contrastes.csv")[1:9, ]
-r <- c("Media: sim vs. não, em agregados com 0--1 criança", "Media: sim vs. não, em agregados com 2 crianças",
- "Media: sim vs. não, em agregados com 3 ou mais", "2 vs. 0--1 crianças, sem exposição", "3+ vs. 0--1 crianças, sem exposição",
- "3+ vs. 2 crianças, sem exposição", "2 vs. 0--1 crianças, com exposição", "3+ vs. 0--1 crianças, com exposição", "3+ vs. 2 crianças, com exposição")
-x <- paste0(r, " & ", icf(k$OR,k$li,k$ls), " & ", fp(k$p), " \\\\"); x[4] <- paste0("\\midrule\n", x[4]); grava(x, "contrastes")
-
-## Sensibilidade
-s <- read.csv("resultados/sensibilidade.csv"); cm <- read.csv("resultados/com_sem_plano.csv")
-tt <- c(regiaoCentro="Centro", regiaoSul="Sul", riquezaPobre="Pobre", "riquezaMédio"="Médio", riquezaRico="Rico",
- "riquezaMuito rico"="Muito rico", "escol_maePrimária"="Ensino primário", "escol_maeSecundária ou mais"="Secundário ou mais",
- mediaSim="Media (sim)", criancas52="2 crianças", "criancas53 ou mais"="3+ crianças", "mediaSim:criancas52"="Media $\\times$ 2", "mediaSim:criancas53 ou mais"="Media $\\times$ 3+")
-ast <- function(p) ifelse(p < .001, "***", ifelse(p < .01, "**", ifelse(p < .05, "*", "")))
-cel <- function(OR, p) paste0(f(OR,2), "$^{", ast(p), "}$")
-l <- sapply(names(tt), function(t) paste0(tt[t], " & ", paste(sapply(c("final","9-11","com_falecidas","em_uniao","com_parto"), function(mm) {
-  z <- s[s$termo == t & s$modelo == mm, ]; cel(z$OR, z$p) }), collapse = " & "), " & ",
-  { z <- cm[cm$termo == t, ]; cel(z$OR_sem, z$p_sem) }, " \\\\"))
-n <- sapply(c("final","9-11","com_falecidas","em_uniao","com_parto"), function(mm) s$n[s$modelo == mm][1])
-grava(c(l, "\\midrule", paste0("$n$ & ", paste(n, collapse = " & "), " & ", nrow(dv), " \\\\")), "sensibilidade")
-
-## Região x riqueza
-rr <- read.csv("resultados/preditas_regiao_riqueza.csv")
-l <- sapply(levels(dv$riqueza), function(q) paste0(q, " & ", paste(sapply(levels(dv$regiao), function(g) {
-  z <- rr[rr$regiao == g & rr$riqueza == q, ]; paste0(icf(100*z$p, 100*z$li, 100*z$ls, 1), " & ", z$n) }), collapse = " & "), " \\\\"))
-grava(l, "regiao_riqueza")
+print(t.test(M14 ~ estado, data = dados))
+print(t.test(V137 ~ estado, data = dados))
 
 
-## ======================================================================
-## 8. Selecção com as variáveis do parceiro
-## ======================================================================
-## As variáveis do parceiro não existem para mães fora de união; por isso a
-## selecção completa é repetida nesta subpopulação.
-dv$uniao <- dv$estado_civil == "Em união"
-du <- subset(des, estado_civil == "Em união")
-cand <- c("sexo","residencia","regiao","riqueza","escol_mae","idade_mae","ocup_mae","religiao",
-          "media","criancas5","cpn","parto","cpos","idade_par","escol_par","ocup_par")
-tri <- t(sapply(cand, function(v) { s <- du[!is.na(du$variables[[v]]), ]
-  t <- regTermTest(svyglm(reformulate(c("idade_c", v), "completa"), s, family = quasibinomial()), v)
-  c(p = as.numeric(t$p)) }))
-tri <- data.frame(var = cand, p = as.numeric(tri)); print(tri); write.csv(tri, "resultados/parceiro_triagem.csv", row.names = FALSE)
-sel <- c("idade_c", tri$var[tri$p < 0.20])
-mc <- dv[dv$uniao & complete.cases(dv[, sel]), ]
-cat("n =", nrow(mc), " eventos =", sum(mc$completa), "\n"); print(sel)
-main <- glm(reformulate(sel, "completa"), binomial, mc)
-up <- reformulate(paste0("(", paste(sel, collapse = "+"), ")^2"), "completa")
-sc <- list(lower = ~ idade_c, upper = up)
-aic <- stepAIC(main, scope = sc, direction = "both", k = 2, trace = 0); cat("AIC:\n"); print(formula(aic))
-bic <- stepAIC(main, scope = sc, direction = "both", k = log(nrow(mc)), trace = 0); cat("BIC:\n"); print(formula(bic))
-## Reajuste ponderado com eliminação sucessiva, a partir do modelo AIC
-ds <- du[complete.cases(du$variables[, all.vars(formula(aic))[-1]]), ]
-m <- svyglm(formula(aic), ds, family = quasibinomial())
-repeat { drop <- setdiff(drop.scope(terms(m)), "idade_c")
-  p <- sapply(drop, function(t) as.numeric(regTermTest(m, t)$p))
-  if (max(p) <= 0.05) break
-  w <- names(which.max(p)); cat("remover", w, signif(max(p), 3), "\n"); m <- update(m, as.formula(paste(". ~ . -", w))) }
-cat("Final (em união):\n"); print(formula(m)); cat("n =", length(resid(m)), " eventos =", sum(m$y > 0), "\n")
-fin <- sapply(attr(terms(m), "term.labels"), function(t) as.numeric(regTermTest(m, t)$p)); print(signif(fin, 3))
-print(round(cbind(OR = exp(coef(m)), p = summary(m)$coef[, 4]), 4))
-write.csv(data.frame(n = nrow(mc), eventos = sum(mc$completa), triadas = paste(sel, collapse = " "),
-  aic = paste(deparse(formula(aic), 500), collapse = ""), bic = paste(deparse(formula(bic), 500), collapse = ""),
-  final = paste(deparse(formula(m), 500), collapse = ""), n_final = length(resid(m))), "resultados/parceiro_seleccao.csv", row.names = FALSE)
-cat("FIM\n")
+# 7. MODELO NÃO AJUSTADO (stepwise AIC)
+vars_modelo <- c("M14","M70_cat","M15_cat","V130_cat","V025_cat","B4_cat",
+"V137","V106_cat","V013_cat","V730_grp",
+"V501_grp","V190_cat","V717_cat",
+"exposicao_cat","B19_grupo")
+
+dados_mod <- dados %>% drop_na(all_of(c("estado_num", vars_modelo))) %>% droplevels()
+cat("\nN no modelo (casos completos):", nrow(dados_mod), "de", nrow(dados), "\n")
+
+f_main <- as.formula(paste("estado_num ~", paste(vars_modelo, collapse = " + ")))
+modelo_main <- glm(f_main, data = dados_mod, family = binomial)
+modelo_main_step <- stepAIC(modelo_main, direction = "backward", trace = 0)
+
+vars_sel <- attr(terms(modelo_main_step), "term.labels")
+if (length(vars_sel) >= 2) {
+f_upper <- as.formula(paste("~ (", paste(vars_sel, collapse = " + "), ")^2"))
+modelo_step <- stepAIC(modelo_main_step,
+scope = list(lower = formula(modelo_main_step),
+upper = f_upper),
+direction = "both", trace = 0)
+} else {
+modelo_step <- modelo_main_step
+}
+
+
+# 8. MODELO AJUSTADO (svyglm)
+desenho_mod <- svydesign(id = ~cluster, strata = ~estrato,
+weights = ~peso, data = dados_mod, nest = TRUE)
+modelo_final <- svyglm(formula(modelo_step), design = desenho_mod,
+family = quasibinomial())
+print(summary(modelo_final))
+
+
+# 9. OR COM INTERVALOS DE CONFIANÇA + INTERPRETAÇÃO <<< NOVO >>>
+
+tidy_beta <- broom::tidy(modelo_final, conf.int = TRUE) %>%
+dplyr::filter(!is.na(estimate))
+
+tab_or <- tidy_beta %>%
+dplyr::transmute(
+termo = term,
+beta = round(estimate, 4),
+EP = round(std.error, 4),
+OR = round(exp(estimate), 3),
+OR_IC_inf = round(exp(conf.low), 3),
+OR_IC_sup = round(exp(conf.high), 3),
+p_valor = round(p.value, 4),
+significativo = ifelse(p.value < 0.05, "Sim", "Não")
+)
+print(tab_or)
+write.csv(tab_or, "tabelas/modelo_final_OR.csv", row.names = FALSE)
+
+for (i in seq_len(nrow(tab_or))) {
+termo <- tab_or$termo[i]
+if (termo == "(Intercept)") {
+cat(sprintf("(Intercepto): OR = %.4f (probabilidade de referência %.5f%%)\n",
+tab_or$OR[i], 100*tab_or$OR[i]/(1+tab_or$OR[i])))
+next
+}
+or <- tab_or$OR[i]; li <- tab_or$OR_IC_inf[i]; ls <- tab_or$OR_IC_sup[i]
+p <- tab_or$p_valor[i]; sig <- tab_or$significativo[i]
+
+if (or > 1) {
+efeito <- sprintf("aumenta as chances em %.1f%% (OR=%.2f)",
+100*(or-1), or)
+} else {
+efeito <- sprintf("reduz as chances em %.1f%% (OR=%.2f)",
+100*(1-or), or)
+}
+cat(sprintf("%-38s %s [IC 95%%: %.2f a %.2f; p=%.4f; significativo: %s]\n",
+paste0(termo, ":"), efeito, li, ls, p, sig))
+}
+
+#OR para variáveis contínuas
+cat(sprintf(" V137 (criança <5 anos adicional): OR = %.3f (IC 95%%: %.2f-%.2f)\n",
+exp(coef(modelo_final)["V137"]),
+exp(confint(modelo_final)["V137", 1]),
+exp(confint(modelo_final)["V137", 2])))
+
+# Verificação OR = exp(beta)
+stopifnot(all(abs(tab_or$OR - exp(tab_or$beta)) < 1e-2))
+
+#Exportar tabela LaTeX pronta
+tab_or %>%
+kbl(format = "latex", booktabs = TRUE,
+col.names = c("Termo","$\\hat{\\beta}$","EP",
+"OR","IC 95\\% inf.","IC 95\\% sup.",
+"p-valor","Signif.")) %>%
+kable_styling(latex_options = "scale_down") %>%
+save_kable("tabelas/tab_modelo_OR.tex")
+# 10. FORMA POLINOMIAL + INTERACÇÕES + DIAGNÓSTICO
+build_polynomial <- function(model, digits = 4) {
+td <- broom::tidy(model) %>% filter(!is.na(estimate))
+parts <- character(nrow(td))
+for (i in seq_len(nrow(td))) {
+if (td$term[i] == "(Intercept)") {
+parts[i] <- sprintf(paste0("%.", digits, "f"), td$estimate[i])
+} else {
+s <- if (td$estimate[i] >= 0) "+" else "-"
+parts[i] <- sprintf(paste0("%s %.", digits, "f * [%s]"),
+s, abs(td$estimate[i]), td$term[i])
+}
+}
+paste0("logit(pi) = ", paste(parts, collapse = " "))
+}
+poly_str <- build_polynomial(modelo_final)
+cat("\n", poly_str, "\n")
+writeLines(poly_str, "tabelas/modelo_final_polinomio.txt")
+
+# Interacções (se houver)
+termos_int <- grep(":", attr(terms(modelo_final), "term.labels"), value = TRUE)
+if (length(termos_int) == 0) {
+cat("\nSem interacções no modelo final.\n")
+} else {
+for (ti in termos_int) {
+v <- strsplit(ti, ":")[[1]]
+cat("\n----- Interacção:", ti, "-----\n")
+tryCatch({
+emm <- emmeans(modelo_final, as.formula(paste("~", v[1], "|", v[2])),
+type = "response")
+print(emm); print(pairs(emm, reverse = TRUE))
+}, error = function(e) cat("Erro:", conditionMessage(e), "\n"))
+}
+}
+
+# Resíduos
+png("figuras/1.png", width = 800, height = 600, res = 120)
+plot(fitted(modelo_final), residuals(modelo_final, type = "pearson"),
+xlab = "Valores ajustados", ylab = "Resíduos de Pearson",
+main = "Resíduos vs Ajustados"); abline(h = 0, lty = 2)
+dev.off()
+
+# 2) Mostrar no ecrã (RStudio / janela gráfica)
+plot(fitted(modelo_final), residuals(modelo_final, type = "pearson"),
+xlab = "Valores ajustados", ylab = "Resíduos de Pearson",
+main = "Resíduos vs Ajustados")
+abline(h = 0, lty = 2)
+
+# Calibração
+dados_mod$phat <- as.numeric(fitted(modelo_final))
+calib <- dados_mod %>% mutate(dec = ntile(phat, 10)) %>%
+group_by(dec) %>% summarise(obs = mean(estado_num), esp = mean(phat))
+
+p_calib <- ggplot(calib, aes(obs, esp)) +
+geom_point() + geom_abline(slope = 1, intercept = 0, lty = 2) +
+labs(x = "Observado", y = "Esperado", title = "Calibração por decis")
+
+# 1) Guardar em ficheiro
+ggsave("figuras/2.png", p_calib, width = 8, height = 6, dpi = 120)
+
+# 2) Mostrar no ecrã
+print(p_calib)
+
+
+
+
