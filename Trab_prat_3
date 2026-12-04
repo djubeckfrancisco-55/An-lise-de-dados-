@@ -1,0 +1,357 @@
+# 
+# ---------- 0. PACOTES ----------
+pkgs <- c("tidyverse","survey","MASS","car","emmeans","broom",
+          "knitr","kableExtra")
+for (p in pkgs) if (!requireNamespace(p, quietly = TRUE)) install.packages(p)
+library(tidyverse); library(survey); library(MASS)
+library(car); library(emmeans); library(broom)
+library(knitr); library(kableExtra)
+
+options(survey.lonely.psu = "adjust")
+set.seed(2026)
+dir.create("figuras",  showWarnings = FALSE)
+dir.create("tabelas",  showWarnings = FALSE)
+
+ #1. LEITURA 
+dados      <- read.csv("C:/Users/User/OneDrive/Desktop/ananalise de dados/Trabalho AD/Exame Normal/dados_criancas_menores_1ano.csv", stringsAsFactors = FALSE)
+dicionario <- read.csv("C:/Users/User/OneDrive/Desktop/ananalise de dados/Trabalho AD/Exame Normal/dicionario_variaveis.csv",      stringsAsFactors = FALSE)
+
+ dim(dados)
+glimpse(dados)
+
+
+# 2. VARIÁVEL DEPENDENTE
+recebeu <- function(x) x %in% c(1, 2, 3)
+
+dados <- dados %>%
+  mutate(across(c(H2,H3,H5,H7,H4,H6,H8,H9), ~ as.numeric(as.character(.)))) %>%
+  mutate(
+    completo = recebeu(H2) & recebeu(H3) & recebeu(H5) & recebeu(H7) &
+      recebeu(H4) & recebeu(H6) & recebeu(H8) & recebeu(H9),
+    estado     = factor(ifelse(completo, "Completa", "Parcial"),
+                        levels = c("Completa","Parcial")),
+    estado_num = as.integer(completo)
+  )
+
+cat("\n== Variável dependente ==\n")
+print(table(dados$estado))
+print(round(prop.table(table(dados$estado))*100, 1))
+
+
+# 3. RECODIFICAÇÃO DAS INDEPENDENTES
+dados <- dados %>%
+  mutate(
+    sem_parceiro = is.na(V701) & is.na(V705) & is.na(V730),
+    M14  = ifelse(as.numeric(M14) > 20, NA, as.numeric(M14)),
+    M70_cat = factor(case_when(M70 == 0 ~ "Não",
+                               M70 == 1 ~ "Sim", TRUE ~ NA_character_),
+                     levels = c("Não","Sim")),
+    M15_cat = factor(case_when(
+      M15 %in% c(11,12,13)    ~ "Casa",
+      M15 %in% c(21:25,31:34) ~ "Unidade sanitária",
+      TRUE                    ~ NA_character_),
+      levels = c("Casa","Unidade sanitária")),
+    V130_cat = factor(case_when(
+      V130 == 1 ~ "Católica", V130 == 2 ~ "Protestante",
+      V130 == 4 ~ "Islâmica",
+      V130 %in% c(3,5,6,96) ~ "Outra", TRUE ~ NA_character_),
+      levels = c("Católica","Protestante","Islâmica","Outra")),
+    V025_cat = factor(V025, levels = c(1,2), labels = c("Urbano","Rural")),
+    B4_cat   = factor(B4,   levels = c(1,2), labels = c("Masculino","Feminino")),
+    V137     = as.numeric(V137),
+    V106_cat = factor(V106, levels = 0:3,
+                      labels = c("Nenhuma","Primária","Secundária","Superior")),
+    V013_cat = factor(V013, levels = 1:7,
+                      labels = c("15-19","20-24","25-29","30-34",
+                                 "35-39","40-44","45-49")),
+    V730_num = ifelse(as.numeric(V730) >= 95, NA, as.numeric(V730)),
+    V730_cat = factor(case_when(
+      sem_parceiro ~ "Sem parceiro",
+      V730_num >= 15 & V730_num <= 19 ~ "15-19",
+      V730_num >= 20 & V730_num <= 24 ~ "20-24",
+      V730_num >= 25 & V730_num <= 29 ~ "25-29",
+      V730_num >= 30 & V730_num <= 34 ~ "30-34",
+      V730_num >= 35 & V730_num <= 39 ~ "35-39",
+      V730_num >= 40 & V730_num <= 44 ~ "40-44",
+      V730_num >= 45 & V730_num <= 49 ~ "45-49",
+      V730_num >= 50 & V730_num <= 54 ~ "50-54",
+      V730_num >= 55                  ~ "55+",
+      TRUE                            ~ NA_character_),
+      levels = c("Sem parceiro","15-19","20-24","25-29","30-34",
+                 "35-39","40-44","45-49","50-54","55+")),
+    V701_cat = factor(case_when(
+      sem_parceiro ~ "Sem parceiro", V701 == 0 ~ "Nenhuma",
+      V701 == 1 ~ "Primária", V701 == 2 ~ "Secundária",
+      V701 == 3 ~ "Superior", TRUE ~ NA_character_),
+      levels = c("Sem parceiro","Nenhuma","Primária","Secundária","Superior")),
+    V501_cat = factor(case_when(
+      V501 == 0 ~ "Nunca casou", V501 == 1 ~ "Casada",
+      V501 == 2 ~ "União de facto", V501 == 3 ~ "Viúva",
+      V501 == 4 ~ "Divorciada", V501 == 5 ~ "Separada",
+      TRUE ~ NA_character_),
+      levels = c("Nunca casou","Casada","União de facto",
+                 "Viúva","Divorciada","Separada")),
+    V190_cat = factor(V190, levels = 1:5,
+                      labels = c("Mais pobre","Pobre","Médio","Rico","Mais rico")),
+    V705_cat = factor(case_when(
+      sem_parceiro ~ "Sem parceiro", V705 == 0 ~ "Sem ocupação",
+      V705 %in% c(1:9, 96) ~ "Com ocupação", TRUE ~ NA_character_),
+      levels = c("Sem parceiro","Sem ocupação","Com ocupação")),
+    V717_cat = factor(case_when(
+      V717 == 0 ~ "Sem ocupação",
+      V717 %in% c(1:9,96) ~ "Com ocupação", TRUE ~ NA_character_),
+      levels = c("Sem ocupação","Com ocupação")),
+    V157_r = case_when(V157 %in% 1:3 ~ 1, V157 == 0 ~ 0, TRUE ~ NA_real_),
+    V158_r = case_when(V158 %in% 1:3 ~ 1, V158 == 0 ~ 0, TRUE ~ NA_real_),
+    V159_r = case_when(V159 %in% 1:3 ~ 1, V159 == 0 ~ 0, TRUE ~ NA_real_),
+    exposicao = case_when(
+      V157_r == 1 | V158_r == 1 | V159_r == 1 ~ 1,
+      V157_r == 0 & V158_r == 0 & V159_r == 0 ~ 0,
+      TRUE ~ NA_real_),
+    exposicao_cat = factor(exposicao, levels = c(0,1),
+                           labels = c("Não exposta","Exposta")),
+    B19_grupo = factor(case_when(
+      B19 %in% 0:1  ~ "0-1 m",  B19 %in% 2:3  ~ "2-3 m",
+      B19 %in% 4:5  ~ "4-5 m",  B19 %in% 6:8  ~ "6-8 m",
+      B19 %in% 9:11 ~ "9-11 m", TRUE ~ NA_character_),
+      levels = c("0-1 m","2-3 m","4-5 m","6-8 m","9-11 m"))
+  ) %>%
+  mutate(
+    V730_grp = fct_collapse(V730_cat,
+                            "<30"   = c("15-19","20-24","25-29"),
+                            "30-39" = c("30-34","35-39"),
+                            "40+"   = c("40-44","45-49","50-54","55+")),
+    V501_grp = fct_collapse(V501_cat,
+                            "Casada/União" = c("Casada","União de facto"),
+                            "Outra"        = c("Nunca casou","Viúva","Divorciada","Separada"))
+  )
+
+
+# 4. PLANO AMOSTRAL
+dados <- dados %>%
+  mutate(peso = V005 / 1000000, cluster = V021, estrato = V022)
+
+desenho <- svydesign(id = ~cluster, strata = ~estrato,
+                     weights = ~peso, data = dados, nest = TRUE)
+print(desenho)
+
+
+# 5. DESCRITIVAS
+vars_cat_all <- c("M70_cat","M15_cat","V130_cat","V025_cat","B4_cat",
+                  "V106_cat","V013_cat","V730_grp","V501_grp","V701_cat",
+                  "V190_cat","V705_cat","V717_cat","exposicao_cat","B19_grupo")
+
+# (A) Frequências
+tab_cat <- purrr::map_dfr(vars_cat_all, function(v) {
+  x <- dados[[v]]; tab <- table(x)
+  tibble(variavel = v, categoria = names(tab),
+         n = as.integer(tab),
+         pct = round(100 * as.integer(tab) / nrow(dados), 1))
+})
+write.csv(tab_cat, "tabelas/desc_categorias.csv", row.names = FALSE)
+
+# (B) Contínuas
+tab_cont <- purrr::map_dfr(c("M14","V137","B19"), function(v) {
+  x <- dados[[v]]
+  tibble(variavel = v, n = sum(!is.na(x)),
+         media = round(mean(x, na.rm=TRUE), 2),
+         dp    = round(sd(x,   na.rm=TRUE), 2),
+         mediana = median(x, na.rm=TRUE),
+         q1 = quantile(x, .25, na.rm=TRUE),
+         q3 = quantile(x, .75, na.rm=TRUE),
+         min = min(x, na.rm=TRUE), max = max(x, na.rm=TRUE))
+})
+write.csv(tab_cont, "tabelas/desc_continuas.csv", row.names = FALSE)
+
+# (C) Prevalência não ponderada por categoria
+tab_prev <- purrr::map_dfr(vars_cat_all, function(v) {
+  dados %>% filter(!is.na(.data[[v]])) %>%
+    group_by(categoria = .data[[v]]) %>%
+    summarise(n = n(), n_vac = sum(estado_num, na.rm = TRUE),
+              pct = round(100 * n_vac / n, 1), .groups = "drop") %>%
+    mutate(variavel = v, .before = 1)
+})
+write.csv(tab_prev, "tabelas/desc_prevalencia.csv", row.names = FALSE)
+
+# (D) Prevalência ponderada
+vars_weight <- c("V025_cat","V106_cat","V190_cat","B19_grupo","M15_cat","exposicao_cat")
+tab_prev_pond <- purrr::map_dfr(vars_weight, function(v) {
+  res <- svyby(~estado_num, as.formula(paste0("~", v)), desenho,
+               svymean, na.rm = TRUE)
+  as_tibble(res) %>% rename(!!v := 1, prev_pond = estado_num) %>%
+    mutate(variavel = v, .before = 1,
+           prev_pond_pct = round(100 * prev_pond, 1))
+})
+write.csv(tab_prev_pond, "tabelas/desc_prevalencia_ponderada.csv", row.names = FALSE)
+
+print(svymean(~estado_num, desenho, na.rm = TRUE))
+cat("\n== Prevalência por residência (ponderada) ==\n")
+print(svyby(~estado_num, ~V025_cat, desenho, svymean, na.rm = TRUE))
+
+
+# 6. TESTES BIVARIADOS
+for (v in vars_cat_all) {
+  tab  <- table(dados[[v]], dados$estado)
+  if (all(dim(tab) > 1)) {
+    test <- suppressWarnings(chisq.test(tab))
+    cat(sprintf("%-15s  p = %.4f\n", v, test$p.value))
+  }
+}
+print(t.test(M14  ~ estado, data = dados))
+print(t.test(V137 ~ estado, data = dados))
+
+
+# 7. MODELO NÃO AJUSTADO (stepwise AIC)
+vars_modelo <- c("M14","M70_cat","M15_cat","V130_cat","V025_cat","B4_cat",
+                 "V137","V106_cat","V013_cat","V730_grp",
+                 "V501_grp","V190_cat","V717_cat",
+                 "exposicao_cat","B19_grupo")
+
+dados_mod <- dados %>% drop_na(all_of(c("estado_num", vars_modelo))) %>% droplevels()
+cat("\nN no modelo (casos completos):", nrow(dados_mod), "de", nrow(dados), "\n")
+
+f_main      <- as.formula(paste("estado_num ~", paste(vars_modelo, collapse = " + ")))
+modelo_main <- glm(f_main, data = dados_mod, family = binomial)
+modelo_main_step <- stepAIC(modelo_main, direction = "backward", trace = 0)
+
+vars_sel <- attr(terms(modelo_main_step), "term.labels")
+if (length(vars_sel) >= 2) {
+  f_upper <- as.formula(paste("~ (", paste(vars_sel, collapse = " + "), ")^2"))
+  modelo_step <- stepAIC(modelo_main_step,
+                         scope = list(lower = formula(modelo_main_step),
+                                      upper = f_upper),
+                         direction = "both", trace = 0)
+} else {
+  modelo_step <- modelo_main_step
+}
+
+
+# 8. MODELO AJUSTADO (svyglm)
+desenho_mod <- svydesign(id = ~cluster, strata = ~estrato,
+                         weights = ~peso, data = dados_mod, nest = TRUE)
+modelo_final <- svyglm(formula(modelo_step), design = desenho_mod,
+                       family = quasibinomial())
+print(summary(modelo_final))
+
+
+# 9. OR COM INTERVALOS DE CONFIANÇA + INTERPRETAÇÃO  <<< NOVO >>>
+
+tidy_beta <- broom::tidy(modelo_final, conf.int = TRUE) %>%
+  dplyr::filter(!is.na(estimate))
+
+tab_or <- tidy_beta %>%
+  dplyr::transmute(
+    termo         = term,
+    beta          = round(estimate, 4),
+    EP            = round(std.error, 4),
+    OR            = round(exp(estimate), 3),
+    OR_IC_inf     = round(exp(conf.low),  3),
+    OR_IC_sup     = round(exp(conf.high), 3),
+    p_valor       = round(p.value, 4),
+    significativo = ifelse(p.value < 0.05, "Sim", "Não")
+  )
+print(tab_or)
+write.csv(tab_or, "tabelas/modelo_final_OR.csv", row.names = FALSE)
+
+for (i in seq_len(nrow(tab_or))) {
+  termo <- tab_or$termo[i]
+  if (termo == "(Intercept)") {
+    cat(sprintf("(Intercepto): OR = %.4f (probabilidade de referência %.5f%%)\n",
+                tab_or$OR[i], 100*tab_or$OR[i]/(1+tab_or$OR[i])))
+    next
+  }
+  or <- tab_or$OR[i]; li <- tab_or$OR_IC_inf[i]; ls <- tab_or$OR_IC_sup[i]
+  p  <- tab_or$p_valor[i]; sig <- tab_or$significativo[i]
+  
+  if (or > 1) {
+    efeito <- sprintf("aumenta as chances em %.1f%% (OR=%.2f)",
+                      100*(or-1), or)
+  } else {
+    efeito <- sprintf("reduz as chances em %.1f%% (OR=%.2f)",
+                      100*(1-or), or)
+  }
+  cat(sprintf("%-38s %s  [IC 95%%: %.2f a %.2f; p=%.4f; significativo: %s]\n",
+              paste0(termo, ":"), efeito, li, ls, p, sig))
+}
+
+#OR para variáveis contínuas 
+cat(sprintf("  V137 (criança <5 anos adicional): OR = %.3f (IC 95%%: %.2f-%.2f)\n",
+            exp(coef(modelo_final)["V137"]),
+            exp(confint(modelo_final)["V137", 1]),
+            exp(confint(modelo_final)["V137", 2])))
+
+# Verificação OR = exp(beta) 
+stopifnot(all(abs(tab_or$OR - exp(tab_or$beta)) < 1e-2))
+
+#Exportar tabela LaTeX pronta
+tab_or %>%
+  kbl(format = "latex", booktabs = TRUE,
+      col.names = c("Termo","$\\hat{\\beta}$","EP",
+                    "OR","IC 95\\% inf.","IC 95\\% sup.",
+                    "p-valor","Signif.")) %>%
+  kable_styling(latex_options = "scale_down") %>%
+  save_kable("tabelas/tab_modelo_OR.tex")
+# 10. FORMA POLINOMIAL + INTERACÇÕES + DIAGNÓSTICO
+build_polynomial <- function(model, digits = 4) {
+  td <- broom::tidy(model) %>% filter(!is.na(estimate))
+  parts <- character(nrow(td))
+  for (i in seq_len(nrow(td))) {
+    if (td$term[i] == "(Intercept)") {
+      parts[i] <- sprintf(paste0("%.", digits, "f"), td$estimate[i])
+    } else {
+      s <- if (td$estimate[i] >= 0) "+" else "-"
+      parts[i] <- sprintf(paste0("%s %.", digits, "f * [%s]"),
+                          s, abs(td$estimate[i]), td$term[i])
+    }
+  }
+  paste0("logit(pi) = ", paste(parts, collapse = " "))
+}
+poly_str <- build_polynomial(modelo_final)
+cat("\n", poly_str, "\n")
+writeLines(poly_str, "tabelas/modelo_final_polinomio.txt")
+
+# Interacções (se houver)
+termos_int <- grep(":", attr(terms(modelo_final), "term.labels"), value = TRUE)
+if (length(termos_int) == 0) {
+  cat("\nSem interacções no modelo final.\n")
+} else {
+  for (ti in termos_int) {
+    v <- strsplit(ti, ":")[[1]]
+    cat("\n----- Interacção:", ti, "-----\n")
+    tryCatch({
+      emm <- emmeans(modelo_final, as.formula(paste("~", v[1], "|", v[2])),
+                     type = "response")
+      print(emm); print(pairs(emm, reverse = TRUE))
+    }, error = function(e) cat("Erro:", conditionMessage(e), "\n"))
+  }
+}
+
+# Resíduos
+png("figuras/1.png", width = 800, height = 600, res = 120)
+plot(fitted(modelo_final), residuals(modelo_final, type = "pearson"),
+     xlab = "Valores ajustados", ylab = "Resíduos de Pearson",
+     main = "Resíduos vs Ajustados"); abline(h = 0, lty = 2)
+dev.off()
+
+# 2) Mostrar no ecrã (RStudio / janela gráfica)
+plot(fitted(modelo_final), residuals(modelo_final, type = "pearson"),
+     xlab = "Valores ajustados", ylab = "Resíduos de Pearson",
+     main = "Resíduos vs Ajustados")
+abline(h = 0, lty = 2)
+
+# Calibração 
+dados_mod$phat <- as.numeric(fitted(modelo_final))
+calib <- dados_mod %>% mutate(dec = ntile(phat, 10)) %>%
+  group_by(dec) %>% summarise(obs = mean(estado_num), esp = mean(phat))
+
+p_calib <- ggplot(calib, aes(obs, esp)) +
+  geom_point() + geom_abline(slope = 1, intercept = 0, lty = 2) +
+  labs(x = "Observado", y = "Esperado", title = "Calibração por decis")
+
+# 1) Guardar em ficheiro
+ggsave("figuras/2.png", p_calib, width = 8, height = 6, dpi = 120)
+
+# 2) Mostrar no ecrã
+print(p_calib)
+
+
